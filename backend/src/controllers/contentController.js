@@ -1,0 +1,170 @@
+import pg from 'pg';
+import 'dotenv/config';
+
+const { Pool } = pg;
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+let initialized;
+const initializeContentTable = () => (initialized ||= pool.query(`
+  CREATE TABLE IF NOT EXISTS content_calendar_items (
+    id TEXT PRIMARY KEY,
+    title TEXT,
+    client_id TEXT,
+    client_name TEXT NOT NULL DEFAULT '',
+    project_id TEXT,
+    project_name TEXT NOT NULL DEFAULT '',
+    platform TEXT,
+    platforms TEXT[] NOT NULL DEFAULT '{}',
+    content_type TEXT,
+    team_id TEXT,
+    team_name TEXT NOT NULL DEFAULT '',
+    assigned_employee_code TEXT REFERENCES employees(employee_code) ON DELETE SET NULL,
+    linked_task_id TEXT,
+    publish_date DATE,
+    publish_time TIME,
+    caption TEXT NOT NULL DEFAULT '',
+    hashtags TEXT[] NOT NULL DEFAULT '{}',
+    attachments JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status TEXT,
+    internal_notes TEXT NOT NULL DEFAULT '',
+    activity_history JSONB NOT NULL DEFAULT '[]'::jsonb,
+    content_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS content_calendar_schedule_idx ON content_calendar_items (publish_date, status) WHERE is_deleted = FALSE;
+  CREATE INDEX IF NOT EXISTS content_calendar_employee_idx ON content_calendar_items (assigned_employee_code) WHERE is_deleted = FALSE;
+`));
+
+const ALLOWED_STATUSES = new Set(['Draft', 'In Progress', 'In Review', 'Approved', 'Rejected', 'Scheduled', 'Published']);
+const WRITE_ROLES = new Set(['super_admin', 'admin', 'team_lead']);
+const getHashtags = (caption, explicit = []) => [...new Set([
+  ...(Array.isArray(explicit) ? explicit.map((tag) => String(tag).trim()).filter(Boolean) : []),
+  ...(String(caption || '').match(/#[\p{L}\p{N}_]+/gu) || []),
+])];
+const mapRow = (row) => ({ ...row.content_data, id: row.id, title: row.title,
+  clientId: row.client_id, clientName: row.client_name, projectId: row.project_id,
+  projectName: row.project_name, platform: row.platform,
+  platforms: row.platforms || (row.platform ? [row.platform] : []), contentType: row.content_type,
+  teamId: row.team_id || '', teamName: row.team_name,
+  assignedEmployeeId: row.content_data?.assignedEmployeeId || row.assigned_employee_code || '',
+  linkedTaskId: row.linked_task_id, publishDate: row.publish_date instanceof Date ? row.publish_date.toISOString().slice(0, 10) : String(row.publish_date || '').slice(0, 10),
+  publishTime: row.publish_time ? String(row.publish_time).slice(0, 5) : '', caption: row.caption,
+  hashtags: row.hashtags || [], attachments: row.attachments || [], status: row.status,
+  internalNotes: row.internal_notes, activityHistory: row.activity_history || [],
+  createdAt: row.created_at, updatedAt: row.updated_at,
+});
+const isValidContent = (item) => Boolean(item && typeof item === 'object' &&
+  String(item.id || '').trim() && String(item.title || '').trim() &&
+  String(item.clientId || '').trim() && String(item.platform || '').trim() &&
+  String(item.contentType || '').trim() && /^\d{4}-\d{2}-\d{2}$/.test(item.publishDate || '') &&
+  /^([01]\d|2[0-3]):[0-5]\d$/.test(item.publishTime || '') &&
+  String(item.caption || '').trim() && ALLOWED_STATUSES.has(item.status));
+
+const saveValues = (item) => [item.id, item.title, item.clientId, item.clientName || '', item.projectId || null,
+  item.projectName || '', item.platform, Array.isArray(item.platforms) && item.platforms.length ? item.platforms : [item.platform],
+  item.contentType, item.teamId || null, item.teamName || '', item.assignedEmployeeId || null, item.linkedTaskId || null,
+  item.publishDate, item.publishTime, item.caption, getHashtags(item.caption, item.hashtags), JSON.stringify(item.attachments || []),
+  item.status, item.internalNotes || '', JSON.stringify(item.activityHistory || []), JSON.stringify(item)];
+const INSERT_SQL = `INSERT INTO content_calendar_items (id,title,client_id,client_name,project_id,project_name,platform,platforms,content_type,team_id,team_name,assigned_employee_code,linked_task_id,publish_date,publish_time,caption,hashtags,attachments,status,internal_notes,activity_history,content_data,created_by)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN EXISTS (SELECT 1 FROM employees WHERE employee_code=$12) THEN $12 ELSE NULL END,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21::jsonb,$22::jsonb,$23)
+ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title,client_id=EXCLUDED.client_id,client_name=EXCLUDED.client_name,project_id=EXCLUDED.project_id,project_name=EXCLUDED.project_name,platform=EXCLUDED.platform,platforms=EXCLUDED.platforms,content_type=EXCLUDED.content_type,team_id=EXCLUDED.team_id,team_name=EXCLUDED.team_name,assigned_employee_code=EXCLUDED.assigned_employee_code,linked_task_id=EXCLUDED.linked_task_id,publish_date=EXCLUDED.publish_date,publish_time=EXCLUDED.publish_time,caption=EXCLUDED.caption,hashtags=EXCLUDED.hashtags,attachments=EXCLUDED.attachments,status=EXCLUDED.status,internal_notes=EXCLUDED.internal_notes,activity_history=EXCLUDED.activity_history,content_data=EXCLUDED.content_data,is_deleted=FALSE,updated_at=NOW() RETURNING *`;
+const CREATE_SQL = INSERT_SQL.slice(0, INSERT_SQL.indexOf('\nON CONFLICT')) + ' RETURNING *';
+
+const requireWriter = (req, res) => {
+  if (WRITE_ROLES.has(req.user?.role)) return true;
+  res.status(403).json({ success: false, message: 'Only Super Admin, Admin, or Team Lead can modify content.' });
+  return false;
+};
+
+export const listContent = async (_req, res) => {
+  try {
+    await initializeContentTable();
+    const result = await pool.query('SELECT * FROM content_calendar_items WHERE is_deleted=FALSE ORDER BY publish_date,publish_time,id');
+    const deleted = await pool.query('SELECT id FROM content_calendar_items WHERE is_deleted=TRUE');
+    return res.json({ success: true, items: result.rows.map(mapRow), deletedIds: deleted.rows.map((row) => row.id) });
+  } catch (error) {
+    console.error('List content error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load content from Neon.' });
+  }
+};
+
+export const getContentById = async (req, res) => {
+  try {
+    await initializeContentTable();
+    const result = await pool.query('SELECT * FROM content_calendar_items WHERE id=$1 AND is_deleted=FALSE', [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ success: false, message: 'Content record not found.' });
+    return res.json({ success: true, item: mapRow(result.rows[0]) });
+  } catch (error) {
+    console.error('Get content error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load content record.' });
+  }
+};
+
+export const createContent = async (req, res) => {
+  if (!requireWriter(req, res)) return;
+  const item = req.body;
+  if (!isValidContent(item)) return res.status(400).json({ success: false, message: 'Content title, client, platform, type, valid publishing date/time, caption, and status are required.' });
+  try {
+    await initializeContentTable();
+    const result = await pool.query(CREATE_SQL, [...saveValues(item), req.user?.id || null]);
+    return res.status(201).json({ success: true, item: mapRow(result.rows[0]) });
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ success: false, message: 'A content record with this id already exists.' });
+    console.error('Create content error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to create content record.' });
+  }
+};
+
+export const updateContent = async (req, res) => {
+  if (!requireWriter(req, res)) return;
+  const item = { ...req.body, id: req.params.id };
+  if (!isValidContent(item)) return res.status(400).json({ success: false, message: 'Content record details are invalid.' });
+  try {
+    await initializeContentTable();
+    const result = await pool.query(INSERT_SQL, [...saveValues(item), req.user?.id || null]);
+    return res.json({ success: true, item: mapRow(result.rows[0]) });
+  } catch (error) {
+    console.error('Update content error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to update content record.' });
+  }
+};
+
+export const deleteContent = async (req, res) => {
+  if (!requireWriter(req, res)) return;
+  try {
+    await initializeContentTable();
+    await pool.query(`INSERT INTO content_calendar_items (id,is_deleted,content_data) VALUES ($1,TRUE,'{}'::jsonb)
+      ON CONFLICT (id) DO UPDATE SET is_deleted=TRUE,updated_at=NOW()`, [req.params.id]);
+    return res.json({ success: true, message: 'Content deleted.' });
+  } catch (error) {
+    console.error('Delete content error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to delete content record.' });
+  }
+};
+
+export const updateContentStatus = async (req, res) => {
+  if (!requireWriter(req, res)) return;
+  const status = String(req.body?.status || '');
+  if (!ALLOWED_STATUSES.has(status)) return res.status(400).json({ success: false, message: 'Invalid content status.' });
+  try {
+    await initializeContentTable();
+    const current = await pool.query('SELECT * FROM content_calendar_items WHERE id=$1 AND is_deleted=FALSE', [req.params.id]);
+    if (!current.rowCount) return res.status(404).json({ success: false, message: 'Content record not found.' });
+    const item = { ...mapRow(current.rows[0]), ...current.rows[0].content_data, status };
+    const result = await pool.query(INSERT_SQL, [...saveValues(item), req.user?.id || null]);
+    return res.json({ success: true, item: mapRow(result.rows[0]) });
+  } catch (error) {
+    console.error('Update content status error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to update content status.' });
+  }
+};
+
+export const updateContentApproval = async (req, res) => {
+  if (!requireWriter(req, res)) return;
+  const decision = String(req.body?.decision || '');
+  if (!['Approved', 'Rejected'].includes(decision)) return res.status(400).json({ success: false, message: 'Approval decision must be Approved or Rejected.' });
+  req.body = { status: decision };
+  return updateContentStatus(req, res);
+};

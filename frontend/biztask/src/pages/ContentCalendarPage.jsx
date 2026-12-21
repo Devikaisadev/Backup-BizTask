@@ -20,6 +20,7 @@ import {
 } from '../components/icons/NavIcons';
 import { CLIENT_PROJECTS_MOCK } from '../data/clientManagementData';
 import { resolveTeamLeadScope } from '../data/teamManagementData';
+import { createContentItem, deleteContentItem, updateContentItem } from '../services/contentService';
 import {
   computeContentMetrics,
   CONTENT_PLATFORMS,
@@ -104,8 +105,10 @@ export default function ContentCalendarPage({
   employees,
   tasks,
   currentUser,
-  onItemsChange,
+  onItemsChange: updateItemsState,
   onLogActivity,
+  authToken = '',
+  contentLoadError = '',
 }) {
   const isTeamLead = role === 'team_lead';
   const isEmployee = role === 'employee';
@@ -181,6 +184,36 @@ export default function ContentCalendarPage({
   const [selectedItemId, setSelectedItemId] = useState(null);
   const [deletingItem, setDeletingItem] = useState(null);
   const [feedback, setFeedback] = useState(null);
+
+  const onItemsChange = (updater) => {
+    const next = typeof updater === 'function' ? updater(items) : updater;
+    updateItemsState(next);
+    if (!authToken) return;
+    const previousById = new Map(items.map((item) => [item.id, item]));
+    const nextById = new Map(next.map((item) => [item.id, item]));
+    for (const previous of items) {
+      if (!nextById.has(previous.id)) {
+        deleteContentItem(authToken, previous.id).catch((error) => {
+          setFeedback(`Content API error: ${error.message}`);
+          updateItemsState((current) => current.some((item) => item.id === previous.id) ? current : [previous, ...current]);
+        });
+      }
+    }
+    for (const item of next) {
+      const previous = previousById.get(item.id);
+      if (previous === item) continue;
+      const operation = previous ? updateContentItem(authToken, item) : createContentItem(authToken, item);
+      operation.then((result) => {
+        const savedItem = result.item;
+        updateItemsState((current) => current.map((entry) => entry.id === savedItem.id && entry === item ? savedItem : entry));
+      }).catch((error) => {
+        setFeedback(`Content API error: ${error.message}`);
+        updateItemsState((current) => previous
+          ? current.map((entry) => entry.id === item.id && entry === item ? previous : entry)
+          : current.filter((entry) => entry !== item));
+      });
+    }
+  };
 
   const permissions = useMemo(
     () => getContentPermissions(role, authenticatedClientId),
@@ -535,6 +568,12 @@ export default function ContentCalendarPage({
           >
             <IconClose className="w-[15px] h-[15px]" />
           </button>
+        </div>
+      )}
+
+      {contentLoadError && (
+        <div role="alert" className="rounded-[14px] border border-[#E6B8B8] bg-[#FBE4E4] px-4 py-3 text-[12px] text-[#8E2A2A]">
+          Content API error: {contentLoadError}
         </div>
       )}
 

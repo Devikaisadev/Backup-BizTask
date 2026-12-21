@@ -30,6 +30,7 @@ export const CONTENT_STATUSES = [
   'In Progress',
   'In Review',
   'Approved',
+  'Rejected',
   'Scheduled',
   'Published',
 ];
