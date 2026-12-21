@@ -381,6 +381,20 @@
           },
           "Task": {
             "fields": {
+              "assignedEmployee": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
+              "attachments": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/json@1",
+                  "kind": "scalar"
+                }
+              },
               "clientApprovalRequired": {
                 "nullable": false,
                 "type": {
@@ -388,10 +402,31 @@
                   "kind": "scalar"
                 }
               },
+              "clientChangesRequested": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/bool@1",
+                  "kind": "scalar"
+                }
+              },
+              "clientCode": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
               "clientId": {
                 "nullable": true,
                 "type": {
                   "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "clientName": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
                   "kind": "scalar"
                 }
               },
@@ -409,6 +444,13 @@
                 "nullable": false,
                 "type": {
                   "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "deliverables": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/json@1",
                   "kind": "scalar"
                 }
               },
@@ -463,10 +505,31 @@
                   "plane": "domain"
                 }
               },
+              "projectCode": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
               "projectId": {
                 "nullable": true,
                 "type": {
                   "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "projectName": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
+              "reviewHistory": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/json@1",
                   "kind": "scalar"
                 }
               },
@@ -507,10 +570,31 @@
                   "kind": "scalar"
                 }
               },
+              "teamLeadCode": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
               "teamLeadId": {
                 "nullable": false,
                 "type": {
                   "codecId": "pg/uuid@1",
+                  "kind": "scalar"
+                }
+              },
+              "teamLeadName": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
+              "timeline": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/json@1",
                   "kind": "scalar"
                 }
               },
@@ -632,17 +716,35 @@
             },
             "storage": {
               "fields": {
+                "assignedEmployee": {
+                  "column": "assignedEmployee"
+                },
+                "attachments": {
+                  "column": "attachments"
+                },
                 "clientApprovalRequired": {
                   "column": "clientApprovalRequired"
                 },
+                "clientChangesRequested": {
+                  "column": "clientChangesRequested"
+                },
+                "clientCode": {
+                  "column": "clientCode"
+                },
                 "clientId": {
                   "column": "clientId"
+                },
+                "clientName": {
+                  "column": "clientName"
                 },
                 "createdAt": {
                   "column": "createdAt"
                 },
                 "createdById": {
                   "column": "createdById"
+                },
+                "deliverables": {
+                  "column": "deliverables"
                 },
                 "department": {
                   "column": "department"
@@ -662,8 +764,17 @@
                 "priority": {
                   "column": "priority"
                 },
+                "projectCode": {
+                  "column": "projectCode"
+                },
                 "projectId": {
                   "column": "projectId"
+                },
+                "projectName": {
+                  "column": "projectName"
+                },
+                "reviewHistory": {
+                  "column": "reviewHistory"
                 },
                 "startDate": {
                   "column": "startDate"
@@ -677,8 +788,17 @@
                 "teamId": {
                   "column": "teamId"
                 },
+                "teamLeadCode": {
+                  "column": "teamLeadCode"
+                },
                 "teamLeadId": {
                   "column": "teamLeadId"
+                },
+                "teamLeadName": {
+                  "column": "teamLeadName"
+                },
+                "timeline": {
+                  "column": "timeline"
                 },
                 "title": {
                   "column": "title"
@@ -1184,6 +1304,16 @@
                 }
               ],
               "columns": {
+                "assignedEmployee": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
+                  "nullable": true
+                },
+                "attachments": {
+                  "codecId": "pg/json@1",
+                  "dataType": "pg/json",
+                  "nullable": true
+                },
                 "clientApprovalRequired": {
                   "codecId": "pg/bool@1",
                   "dataType": "pg/bool",
@@ -1193,9 +1323,28 @@
                   },
                   "nullable": false
                 },
+                "clientChangesRequested": {
+                  "codecId": "pg/bool@1",
+                  "dataType": "pg/bool",
+                  "default": {
+                    "kind": "literal",
+                    "value": false
+                  },
+                  "nullable": false
+                },
+                "clientCode": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
+                  "nullable": true
+                },
                 "clientId": {
                   "codecId": "pg/uuid@1",
                   "dataType": "pg/uuid",
+                  "nullable": true
+                },
+                "clientName": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
                   "nullable": true
                 },
                 "createdAt": {
@@ -1214,6 +1363,11 @@
                   "codecId": "pg/uuid@1",
                   "dataType": "pg/uuid",
                   "nullable": false
+                },
+                "deliverables": {
+                  "codecId": "pg/json@1",
+                  "dataType": "pg/json",
+                  "nullable": true
                 },
                 "department": {
                   "codecId": "pg/text@1",
@@ -1258,9 +1412,24 @@
                     "plane": "storage"
                   }
                 },
+                "projectCode": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
+                  "nullable": true
+                },
                 "projectId": {
                   "codecId": "pg/uuid@1",
                   "dataType": "pg/uuid",
+                  "nullable": true
+                },
+                "projectName": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
+                  "nullable": true
+                },
+                "reviewHistory": {
+                  "codecId": "pg/json@1",
+                  "dataType": "pg/json",
                   "nullable": true
                 },
                 "startDate": {
@@ -1296,10 +1465,25 @@
                   "dataType": "pg/uuid",
                   "nullable": true
                 },
+                "teamLeadCode": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
+                  "nullable": true
+                },
                 "teamLeadId": {
                   "codecId": "pg/uuid@1",
                   "dataType": "pg/uuid",
                   "nullable": false
+                },
+                "teamLeadName": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
+                  "nullable": true
+                },
+                "timeline": {
+                  "codecId": "pg/json@1",
+                  "dataType": "pg/json",
+                  "nullable": true
                 },
                 "title": {
                   "codecId": "pg/text@1",
@@ -1717,7 +1901,7 @@
         "kind": "postgres-schema"
       }
     },
-    "storageHash": "35b68ddc32e97ecbab4b4e13267f7b92d5aeb8d6a6d62daf271fef8fbdef5757"
+    "storageHash": "24d1905ff7cf2ed6c2008122f10a24a5a00aed805d725a1ccfc556c3cfde62e0"
   },
   "execution": {
     "executionHash": "37cc060a2c4cc380404a25d31a05f71d7bd43846ea67839aff8958fdf771a10f",

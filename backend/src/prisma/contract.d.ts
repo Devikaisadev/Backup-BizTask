@@ -18,7 +18,7 @@ import type {
 } from '@prisma/orm-postgres/contract-types';
 
 export type StorageHash =
-  StorageHashBase<'35b68ddc32e97ecbab4b4e13267f7b92d5aeb8d6a6d62daf271fef8fbdef5757'>;
+  StorageHashBase<'24d1905ff7cf2ed6c2008122f10a24a5a00aed805d725a1ccfc556c3cfde62e0'>;
 export type ExecutionHash =
   ExecutionHashBase<'37cc060a2c4cc380404a25d31a05f71d7bd43846ea67839aff8958fdf771a10f'>;
 export type ProfileHash =
@@ -420,22 +420,34 @@ export namespace Models {
     readonly [RelationKeys]?: 'client' | 'tasks';
   };
   export type public_Task = {
+    assignedEmployee: FieldOutputTypes['public']['Task']['assignedEmployee'];
+    attachments: FieldOutputTypes['public']['Task']['attachments'];
     clientApprovalRequired: FieldOutputTypes['public']['Task']['clientApprovalRequired'];
+    clientChangesRequested: FieldOutputTypes['public']['Task']['clientChangesRequested'];
+    clientCode: FieldOutputTypes['public']['Task']['clientCode'];
     clientId: FieldOutputTypes['public']['Task']['clientId'];
+    clientName: FieldOutputTypes['public']['Task']['clientName'];
     createdAt: FieldOutputTypes['public']['Task']['createdAt'];
     createdById: FieldOutputTypes['public']['Task']['createdById'];
+    deliverables: FieldOutputTypes['public']['Task']['deliverables'];
     department: FieldOutputTypes['public']['Task']['department'];
     description: FieldOutputTypes['public']['Task']['description'];
     dueDate: FieldOutputTypes['public']['Task']['dueDate'];
     employeeId: FieldOutputTypes['public']['Task']['employeeId'];
     id: FieldOutputTypes['public']['Task']['id'];
     priority: FieldOutputTypes['public']['Task']['priority'];
+    projectCode: FieldOutputTypes['public']['Task']['projectCode'];
     projectId: FieldOutputTypes['public']['Task']['projectId'];
+    projectName: FieldOutputTypes['public']['Task']['projectName'];
+    reviewHistory: FieldOutputTypes['public']['Task']['reviewHistory'];
     startDate: FieldOutputTypes['public']['Task']['startDate'];
     status: FieldOutputTypes['public']['Task']['status'];
     taskId: FieldOutputTypes['public']['Task']['taskId'];
     teamId: FieldOutputTypes['public']['Task']['teamId'];
+    teamLeadCode: FieldOutputTypes['public']['Task']['teamLeadCode'];
     teamLeadId: FieldOutputTypes['public']['Task']['teamLeadId'];
+    teamLeadName: FieldOutputTypes['public']['Task']['teamLeadName'];
+    timeline: FieldOutputTypes['public']['Task']['timeline'];
     title: FieldOutputTypes['public']['Task']['title'];
     updatedAt: FieldOutputTypes['public']['Task']['updatedAt'];
     client: public_Client | null;
@@ -662,6 +674,18 @@ type ContractBase = Omit<
             };
             readonly tasks: {
               columns: {
+                readonly assignedEmployee: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly attachments: {
+                  readonly dataType: 'pg/json';
+                  readonly codecId: 'pg/json@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
                 readonly clientApprovalRequired: {
                   readonly dataType: 'pg/bool';
                   readonly codecId: 'pg/bool@1';
@@ -672,9 +696,31 @@ type ContractBase = Omit<
                   };
                   readonly many: false;
                 };
+                readonly clientChangesRequested: {
+                  readonly dataType: 'pg/bool';
+                  readonly codecId: 'pg/bool@1';
+                  readonly nullable: false;
+                  readonly default: {
+                    readonly kind: 'literal';
+                    readonly value: DefaultLiteralValue<'pg/bool@1', false>;
+                  };
+                  readonly many: false;
+                };
+                readonly clientCode: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
                 readonly clientId: {
                   readonly dataType: 'pg/uuid';
                   readonly codecId: 'pg/uuid@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly clientName: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
                   readonly nullable: true;
                   readonly many: false;
                 };
@@ -690,6 +736,12 @@ type ContractBase = Omit<
                   readonly dataType: 'pg/uuid';
                   readonly codecId: 'pg/uuid@1';
                   readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly deliverables: {
+                  readonly dataType: 'pg/json';
+                  readonly codecId: 'pg/json@1';
+                  readonly nullable: true;
                   readonly many: false;
                 };
                 readonly department: {
@@ -733,9 +785,27 @@ type ContractBase = Omit<
                   };
                   readonly many: false;
                 };
+                readonly projectCode: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
                 readonly projectId: {
                   readonly dataType: 'pg/uuid';
                   readonly codecId: 'pg/uuid@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly projectName: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly reviewHistory: {
+                  readonly dataType: 'pg/json';
+                  readonly codecId: 'pg/json@1';
                   readonly nullable: true;
                   readonly many: false;
                 };
@@ -768,10 +838,28 @@ type ContractBase = Omit<
                   readonly nullable: true;
                   readonly many: false;
                 };
+                readonly teamLeadCode: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
                 readonly teamLeadId: {
                   readonly dataType: 'pg/uuid';
                   readonly codecId: 'pg/uuid@1';
                   readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly teamLeadName: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly timeline: {
+                  readonly dataType: 'pg/json';
+                  readonly codecId: 'pg/json@1';
+                  readonly nullable: true;
                   readonly many: false;
                 };
                 readonly title: {
@@ -1270,13 +1358,33 @@ type ContractBase = Omit<
           };
           readonly Task: {
             readonly fields: {
+              readonly assignedEmployee: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly attachments: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/json@1' };
+              };
               readonly clientApprovalRequired: {
                 readonly nullable: false;
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/bool@1' };
               };
+              readonly clientChangesRequested: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/bool@1' };
+              };
+              readonly clientCode: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
               readonly clientId: {
                 readonly nullable: true;
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/uuid@1' };
+              };
+              readonly clientName: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
               };
               readonly createdAt: {
                 readonly nullable: false;
@@ -1289,6 +1397,10 @@ type ContractBase = Omit<
               readonly createdById: {
                 readonly nullable: false;
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/uuid@1' };
+              };
+              readonly deliverables: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/json@1' };
               };
               readonly department: {
                 readonly nullable: false;
@@ -1318,9 +1430,21 @@ type ContractBase = Omit<
                 readonly nullable: false;
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
               };
+              readonly projectCode: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
               readonly projectId: {
                 readonly nullable: true;
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/uuid@1' };
+              };
+              readonly projectName: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly reviewHistory: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/json@1' };
               };
               readonly startDate: {
                 readonly nullable: true;
@@ -1342,9 +1466,21 @@ type ContractBase = Omit<
                 readonly nullable: true;
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/uuid@1' };
               };
+              readonly teamLeadCode: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
               readonly teamLeadId: {
                 readonly nullable: false;
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/uuid@1' };
+              };
+              readonly teamLeadName: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly timeline: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/json@1' };
               };
               readonly title: {
                 readonly nullable: false;
@@ -1425,22 +1561,34 @@ type ContractBase = Omit<
               readonly table: 'tasks';
               readonly namespaceId: 'public';
               readonly fields: {
+                readonly assignedEmployee: { readonly column: 'assignedEmployee' };
+                readonly attachments: { readonly column: 'attachments' };
                 readonly clientApprovalRequired: { readonly column: 'clientApprovalRequired' };
+                readonly clientChangesRequested: { readonly column: 'clientChangesRequested' };
+                readonly clientCode: { readonly column: 'clientCode' };
                 readonly clientId: { readonly column: 'clientId' };
+                readonly clientName: { readonly column: 'clientName' };
                 readonly createdAt: { readonly column: 'createdAt' };
                 readonly createdById: { readonly column: 'createdById' };
+                readonly deliverables: { readonly column: 'deliverables' };
                 readonly department: { readonly column: 'department' };
                 readonly description: { readonly column: 'description' };
                 readonly dueDate: { readonly column: 'dueDate' };
                 readonly employeeId: { readonly column: 'employeeId' };
                 readonly id: { readonly column: 'id' };
                 readonly priority: { readonly column: 'priority' };
+                readonly projectCode: { readonly column: 'projectCode' };
                 readonly projectId: { readonly column: 'projectId' };
+                readonly projectName: { readonly column: 'projectName' };
+                readonly reviewHistory: { readonly column: 'reviewHistory' };
                 readonly startDate: { readonly column: 'startDate' };
                 readonly status: { readonly column: 'status' };
                 readonly taskId: { readonly column: 'taskId' };
                 readonly teamId: { readonly column: 'teamId' };
+                readonly teamLeadCode: { readonly column: 'teamLeadCode' };
                 readonly teamLeadId: { readonly column: 'teamLeadId' };
+                readonly teamLeadName: { readonly column: 'teamLeadName' };
+                readonly timeline: { readonly column: 'timeline' };
                 readonly title: { readonly column: 'title' };
                 readonly updatedAt: { readonly column: 'updatedAt' };
               };

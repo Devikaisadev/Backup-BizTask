@@ -107,15 +107,27 @@ model Task {
   description            String?
   department             String
   clientId               Uuid?
+  clientCode             String?
+  clientName             String?
   projectId              Uuid?
+  projectCode            String?
+  projectName            String?
   teamId                 Uuid?
   teamLeadId             Uuid
+  teamLeadCode           String?
+  teamLeadName           String?
   employeeId             Uuid?
+  assignedEmployee       String?
   priority               TaskPriority @default(medium)
   status                 TaskStatus   @default(pending)
   startDate              DateTime?
   dueDate                DateTime
   clientApprovalRequired Boolean      @default(false)
+  clientChangesRequested Boolean      @default(false)
+  attachments            Json?
+  deliverables           Json?
+  reviewHistory          Json?
+  timeline               Json?
   createdById            Uuid
   createdAt              DateTime     @default(now())
   updatedAt              DateTime     @default(now())
