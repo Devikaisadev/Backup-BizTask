@@ -1,3 +1,4 @@
+
 // use prisma-8
 
 capabilities {
@@ -14,18 +15,117 @@ enum UserRole {
   client
 }
 
+enum TaskStatus {
+  @@type("pg/text@1")
+  pending
+  in_progress
+  submitted
+  internal_review
+  changes_requested
+  client_review
+  completed
+}
+
+enum TaskPriority {
+  @@type("pg/text@1")
+  high
+  medium
+  low
+}
+
 model User {
-  id                    Uuid      @id @onCreate(uuid())
-  fullName              String
-  email                 String    @unique
-  contactNumber         String?
-  passwordHash          String
-  role                  UserRole
-  accountStatus         String    @default("Active")
-  mustChangePassword    Boolean   @default(false)
-  isInitialSuperAdmin   Boolean   @default(false)
-  lastLoginAt           DateTime?
-  createdAt             DateTime  @default(now())
+  id                  Uuid      @id @onCreate(uuid())
+  fullName            String
+  email               String    @unique
+  contactNumber       String?
+  passwordHash        String
+  role                UserRole
+  accountStatus       String    @default("Active")
+  mustChangePassword  Boolean   @default(false)
+  isInitialSuperAdmin Boolean   @default(false)
+  lastLoginAt         DateTime?
+  createdAt           DateTime  @default(now())
+
+  ledTeams      Team[] @relation("TeamLead")
+  leadingTasks  Task[] @relation("TaskTeamLead")
+  assignedTasks Task[] @relation("TaskEmployee")
+  createdTasks  Task[] @relation("TaskCreator")
 
   @@map("users")
+}
+
+model Client {
+  id            Uuid     @id @onCreate(uuid())
+  companyName   String
+  contactName   String
+  email         String?
+  contactNumber String?
+  status        String   @default("Pending")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @default(now())
+
+  projects Project[]
+  tasks    Task[]
+
+  @@map("clients")
+}
+
+model Project {
+  id          Uuid      @id @onCreate(uuid())
+  projectName String
+  description String?
+  clientId    Uuid?
+  status      String    @default("Active")
+  startDate   DateTime?
+  dueDate     DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @default(now())
+
+  client Client? @relation(fields: [clientId], references: [id])
+  tasks  Task[]
+
+  @@map("projects")
+}
+
+model Team {
+  id         Uuid     @id @onCreate(uuid())
+  teamName   String
+  department String
+  teamLeadId Uuid
+  createdAt  DateTime @default(now())
+
+  teamLead User   @relation("TeamLead", fields: [teamLeadId], references: [id])
+  tasks    Task[]
+
+  @@map("teams")
+}
+
+model Task {
+  id                     Uuid         @id @onCreate(uuid())
+  taskId                 String       @unique
+  title                  String
+  description            String?
+  department             String
+  clientId               Uuid?
+  projectId              Uuid?
+  teamId                 Uuid?
+  teamLeadId             Uuid
+  employeeId             Uuid?
+  priority               TaskPriority @default(medium)
+  status                 TaskStatus   @default(pending)
+  startDate              DateTime?
+  dueDate                DateTime
+  clientApprovalRequired Boolean      @default(false)
+  createdById            Uuid
+  createdAt              DateTime     @default(now())
+  updatedAt              DateTime     @default(now())
+
+  client    Client?  @relation(fields: [clientId], references: [id])
+  project   Project? @relation(fields: [projectId], references: [id])
+  team      Team?    @relation(fields: [teamId], references: [id])
+  teamLead  User     @relation("TaskTeamLead", fields: [teamLeadId], references: [id])
+  employee  User?    @relation("TaskEmployee", fields: [employeeId], references: [id])
+  createdBy User     @relation("TaskCreator", fields: [createdById], references: [id])
+
+  @@map("tasks")
 }
