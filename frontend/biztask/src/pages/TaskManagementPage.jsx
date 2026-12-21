@@ -25,6 +25,11 @@ import {
   TASK_STATUSES,
   validateStatusTransition,
 } from '../data/taskManagementData';
+import {
+  createTask as createTaskApi,
+  deleteTask as deleteTaskApi,
+  updateTask as updateTaskApi,
+} from '../services/taskService';
 
 const PAGE_SIZE = 6;
 
@@ -42,6 +47,9 @@ function formatTimestampNow() {
 
 export default function TaskManagementPage({
   role,
+  authToken = '',
+  isLoadingTasks = false,
+  tasksLoadError = '',
   tasks: externalTasks,
   clients: externalClients = null,
   employees: externalEmployees = null,
@@ -57,6 +65,7 @@ export default function TaskManagementPage({
   const [localTasks, setLocalTasks] = useState(INITIAL_TASKS);
   const tasks = externalTasks ?? localTasks;
   const setTasks = onTasksChange ?? setLocalTasks;
+  const [isMutating, setIsMutating] = useState(false);
   const clientFilterOptions = useMemo(() => {
     if (Array.isArray(externalClients) && externalClients.length > 0) {
       return externalClients.map((c) => ({ id: c.id, name: c.companyName || c.name }));
@@ -202,29 +211,93 @@ export default function TaskManagementPage({
     setPage(1);
   };
 
-  const handleSaveTask = (formData) => {
+  const handleSaveTask = async (formData) => {
+    if (isMutating) return;
     const timestamp = formatTimestampNow();
 
     if (editingTask) {
+      const nextTimeline = [
+        ...(editingTask.timeline || []),
+        {
+          id: `tl-${Date.now()}`,
+          text: `Task details updated by ${actorRoleLabel} (Department: ${formData.department}, Team Lead: ${formData.teamLeadName}).`,
+          timestamp,
+        },
+      ];
+
+      if (authToken) {
+        setIsMutating(true);
+        try {
+          const updated = await updateTaskApi(authToken, editingTask.id, {
+            ...formData,
+            timeline: nextTimeline,
+          });
+          setTasks((prev) =>
+            prev.map((item) => (item.id === updated.id ? updated : item)),
+          );
+          setFeedback({ type: 'success', message: `${updated.id} updated successfully.` });
+          setIsFormOpen(false);
+          setEditingTask(null);
+        } catch (err) {
+          setFeedback({
+            type: 'error',
+            message: err.message || 'Failed to update task.',
+          });
+        } finally {
+          setIsMutating(false);
+        }
+        return;
+      }
+
       setTasks((prev) =>
         prev.map((item) => {
           if (item.id !== editingTask.id) return item;
           return {
             ...item,
             ...formData,
-            timeline: [
-              ...(item.timeline || []),
-              {
-                id: `tl-${Date.now()}`,
-                text: `Task details updated by ${actorRoleLabel} (Department: ${formData.department}, Team Lead: ${formData.teamLeadName}).`,
-                timestamp,
-              },
-            ],
+            timeline: nextTimeline,
           };
         }),
       );
       setFeedback({ type: 'success', message: `${editingTask.id} updated successfully.` });
     } else {
+      const initialTimeline = [
+        {
+          id: `tl-${Date.now()}`,
+          text: `Task created by ${actorRoleLabel} and assigned to ${formData.teamLeadName} (${formData.department}).`,
+          timestamp,
+        },
+      ];
+
+      if (authToken) {
+        setIsMutating(true);
+        try {
+          const created = await createTaskApi(authToken, {
+            ...formData,
+            assignedEmployee: null,
+            status: 'Pending',
+            deliverables: [],
+            reviewHistory: [],
+            timeline: initialTimeline,
+          });
+          setTasks((prev) => [created, ...prev]);
+          setFeedback({
+            type: 'success',
+            message: `${created.id} created and assigned to ${created.teamLeadName}.`,
+          });
+          setIsFormOpen(false);
+          setEditingTask(null);
+        } catch (err) {
+          setFeedback({
+            type: 'error',
+            message: err.message || 'Failed to create task.',
+          });
+        } finally {
+          setIsMutating(false);
+        }
+        return;
+      }
+
       const nextNum =
         tasks.reduce((maxNum, t) => {
           const parsed = Number(t.id.replace('TSK-', ''));
@@ -241,13 +314,7 @@ export default function TaskManagementPage({
         clientChangesRequested: false,
         deliverables: [],
         reviewHistory: [],
-        timeline: [
-          {
-            id: `tl-${Date.now()}`,
-            text: `Task created by ${actorRoleLabel} and assigned to ${formData.teamLeadName} (${formData.department}).`,
-            timestamp,
-          },
-        ],
+        timeline: initialTimeline,
       };
 
       setTasks((prev) => [newTask, ...prev]);
@@ -261,14 +328,36 @@ export default function TaskManagementPage({
     setEditingTask(null);
   };
 
-  const handleDeleteConfirm = (taskId) => {
+  const handleDeleteConfirm = async (taskId) => {
+    if (isMutating) return;
+
+    if (authToken) {
+      setIsMutating(true);
+      try {
+        await deleteTaskApi(authToken, taskId);
+        setTasks((prev) => prev.filter((t) => t.id !== taskId));
+        if (selectedTaskId === taskId) setSelectedTaskId(null);
+        setFeedback({ type: 'success', message: `${taskId} deleted.` });
+      } catch (err) {
+        setFeedback({
+          type: 'error',
+          message: err.message || 'Failed to delete task.',
+        });
+      } finally {
+        setDeleteTarget(null);
+        setIsMutating(false);
+      }
+      return;
+    }
+
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
     if (selectedTaskId === taskId) setSelectedTaskId(null);
     setDeleteTarget(null);
     setFeedback({ type: 'success', message: `${taskId} deleted.` });
   };
 
-  const handleTransitionTask = (taskId, targetStatus) => {
+  const handleTransitionTask = async (taskId, targetStatus) => {
+    if (isMutating) return;
     const task = tasks.find((t) => t.id === taskId);
     if (!task || task.status === targetStatus) return;
 
@@ -279,43 +368,72 @@ export default function TaskManagementPage({
     }
 
     const timestamp = formatTimestampNow();
+    const nextTimeline = [
+      ...(task.timeline || []),
+      {
+        id: `tl-${Date.now()}`,
+        text: `Status moved from ${task.status} to ${targetStatus}.`,
+        timestamp,
+      },
+    ];
+    const nextReviews =
+      targetStatus === 'Changes Requested'
+        ? [
+            ...(task.reviewHistory || []),
+            {
+              id: `rev-${Date.now()}`,
+              reviewer:
+                task.status === 'Client Review'
+                  ? `${task.clientName || 'Client'} Review`
+                  : 'Internal Review',
+              decision: 'Changes Requested',
+              note: 'Revisions requested before final approval.',
+              timestamp,
+            },
+          ]
+        : task.reviewHistory || [];
+
+    const nextClientChangesRequested =
+      targetStatus === 'Changes Requested' && task.status === 'Client Review'
+        ? true
+        : targetStatus === 'Completed'
+          ? false
+          : Boolean(task.clientChangesRequested);
+
+    if (authToken) {
+      setIsMutating(true);
+      try {
+        const updated = await updateTaskApi(authToken, taskId, {
+          status: targetStatus,
+          clientChangesRequested: nextClientChangesRequested,
+          reviewHistory: nextReviews,
+          timeline: nextTimeline,
+        });
+        setTasks((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        setFeedback({
+          type: 'success',
+          message: `${updated.id} moved to ${updated.status}.`,
+        });
+      } catch (err) {
+        setFeedback({
+          type: 'error',
+          message: err.message || 'Failed to update task status.',
+        });
+      } finally {
+        setIsMutating(false);
+      }
+      return;
+    }
+
     setTasks((prev) =>
       prev.map((item) => {
         if (item.id !== taskId) return item;
-        const nextTimeline = [
-          ...(item.timeline || []),
-          {
-            id: `tl-${Date.now()}`,
-            text: `Status moved from ${item.status} to ${targetStatus}.`,
-            timestamp,
-          },
-        ];
-        const nextReviews =
-          targetStatus === 'Changes Requested'
-            ? [
-                ...(item.reviewHistory || []),
-                {
-                  id: `rev-${Date.now()}`,
-                  reviewer:
-                    item.status === 'Client Review'
-                      ? `${item.clientName || 'Client'} Review`
-                      : 'Internal Review',
-                  decision: 'Changes Requested',
-                  note: 'Revisions requested before final approval.',
-                  timestamp,
-                },
-              ]
-            : item.reviewHistory;
-
         return {
           ...item,
           status: targetStatus,
-          clientChangesRequested:
-            targetStatus === 'Changes Requested' && item.status === 'Client Review'
-              ? true
-              : targetStatus === 'Completed'
-                ? false
-                : item.clientChangesRequested,
+          clientChangesRequested: nextClientChangesRequested,
           reviewHistory: nextReviews,
           timeline: nextTimeline,
         };
@@ -355,6 +473,25 @@ export default function TaskManagementPage({
           </button>
         )}
       </section>
+
+      {/* Load Error / Loading Banner */}
+      {tasksLoadError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#E6B8B8] bg-[#FBE4E4] px-4 py-2.5 text-[#8E2A2A]"
+        >
+          <p className="text-[12px] font-medium">{tasksLoadError}</p>
+        </div>
+      )}
+
+      {isLoadingTasks && (
+        <div
+          role="status"
+          className="rounded-[14px] border border-[#E4E1E0] bg-white px-4 py-2.5 text-[12px] text-[#666662]"
+        >
+          Syncing tasks from backend...
+        </div>
+      )}
 
       {/* Feedback Banner (Success / Workflow Validation Error) */}
       {feedback && (

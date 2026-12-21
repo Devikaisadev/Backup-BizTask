@@ -83,6 +83,7 @@ import {
   changeUserPassword,
 } from './services/authService';
 import { fetchEmployees } from './services/employeeService';
+import { fetchTasks } from './services/taskService';
 import MeetingsPage from './pages/MeetingsPage';
 import MyTasksPage from './pages/MyTasksPage';
 import MyTeamPage from './pages/MyTeamPage';
@@ -102,6 +103,18 @@ import TeamTasksPage from './pages/TeamTasksPage';
 const PROFILE_VIEW_ID = '__profile__';
 const IS_DEV_MODE = import.meta.env.DEV;
 const DEV_SESSION_KEY = 'biztask_dev_session';
+
+function readBackendSession() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem('biztask_session');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.token ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 function readDevSession() {
   if (!IS_DEV_MODE || typeof window === 'undefined') return null;
@@ -178,12 +191,12 @@ function getInitialPortalState(authenticatedSession = null) {
 }
 
 export default function App({ authenticatedSession = null, onSessionLogout = null }) {
-  // temp -- const [backendSession, setBackendSession] = useState(authenticatedSession);
-  const [backendSession, setBackendSession] = useState(() => {
-    const saved = localStorage.getItem('biztask_session');
-    return saved ? JSON.parse(saved) : authenticatedSession;
-  });
-  const [initialPortal] = useState(() => getInitialPortalState(authenticatedSession));
+  const [backendSession, setBackendSession] = useState(
+    () => authenticatedSession || readBackendSession(),
+  );
+  const [initialPortal] = useState(() =>
+    getInitialPortalState(authenticatedSession || readBackendSession()),
+  );
   const [viewType, setViewType] = useState(initialPortal.viewType);
   const [activeRole, setActiveRole] = useState(initialPortal.initialRole);
   const [routeGuardNotice, setRouteGuardNotice] = useState(initialPortal.unauthorizedRoute);
@@ -257,6 +270,34 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     }
   }, [initialPortal]);
   const [sharedTasks, setSharedTasks] = useState(INITIAL_TASKS);
+  const [tasksLoading, setTasksLoading] = useState(false);
+  const [tasksLoadError, setTasksLoadError] = useState('');
+
+  useEffect(() => {
+    const token = backendSession?.token;
+    if (!token) return;
+
+    let cancelled = false;
+    setTasksLoading(true);
+    setTasksLoadError('');
+
+    fetchTasks(token)
+      .then((rows) => {
+        if (cancelled) return;
+        setSharedTasks(rows);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setTasksLoadError(err.message || 'Failed to load tasks from backend.');
+      })
+      .finally(() => {
+        if (!cancelled) setTasksLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [backendSession?.token]);
   const [sharedEmployees, setSharedEmployees] = useState(INITIAL_EMPLOYEES);
   const [employeesLoading, setEmployeesLoading] = useState(false);
   const [employeesLoadError, setEmployeesLoadError] = useState('');
@@ -916,6 +957,14 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
       outcome: 'Success',
       updatedValues: { logoutAction: 'Mock demonstration event' },
     });
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem('biztask_session');
+      } catch {
+        // ignore
+      }
+    }
+    setBackendSession(null);
     if (IS_DEV_MODE && typeof window !== 'undefined') {
       try {
         window.sessionStorage.removeItem(DEV_SESSION_KEY);
@@ -1731,6 +1780,9 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
       ) : !isProfileView && activeItem.id === 'tasks' ? (
         <TaskManagementPage
           role={activeRole}
+          authToken={backendSession?.token || ''}
+          isLoadingTasks={tasksLoading}
+          tasksLoadError={tasksLoadError}
           tasks={sharedTasks}
           clients={sharedClients}
           employees={sharedEmployees}
