@@ -68,6 +68,7 @@ export default function LoginPage({
   onBackendFirstLoginPasswordChange,
 }) {
   const [mode, setMode] = useState('login'); // 'login' | 'forgot' | 'first-login'
+  const [selectedRole, setSelectedRole] = useState(PORTAL_ROLES.SUPER_ADMIN);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -110,7 +111,11 @@ export default function LoginPage({
     if (typeof onBackendLogin === 'function') {
       try {
         setSubmitting(true);
-        const session = await onBackendLogin({ email: trimmedEmail, password });
+        const session = await onBackendLogin({
+          email: trimmedEmail,
+          password,
+          role: selectedRole,
+        });
         if (session?.mustChangePassword) {
           setPendingSession(session);
           setMode('first-login');
@@ -287,12 +292,28 @@ export default function LoginPage({
           {mode === 'login' && (
             <form className="split-form" onSubmit={handleSignIn} noValidate>
               <p className="eyebrow">BizTask Workspace</p>
-              <h1>Sign in to BizTask</h1>
-              <p className="sub">
-                Enter your organization credentials. You will be routed to your assigned portal.
-              </p>
+              <h1 style={{ marginBottom: "20px" }}>Login to BizTask</h1>
 
-              <div className="fl">
+              <div className="role-switcher" role="tablist" aria-label="Portal role">
+                {DEV_PORTAL_PREVIEWS.map((item) => (
+                  <button
+                    key={item.role}
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedRole === item.role}
+                    className={`role-tab${selectedRole === item.role ? ' active' : ''}`}
+                    onClick={() => {
+                      resetMessages();
+                      setSelectedRole(item.role);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+
+              <div className="fl" style={{ marginTop: "40px" }}>
                 <label htmlFor="login-email">Email address</label>
                 <input
                   id="login-email"
@@ -353,33 +374,6 @@ export default function LoginPage({
               <button type="submit" className="btn big" disabled={submitting}>
                 {submitting ? 'Signing in...' : 'Sign In'}
               </button>
-
-              {isDevMode && (
-                <div className="dev-box" aria-label="Development-only mock login">
-                  <div className="dev-box-head">
-                    <span>Development Only</span>
-                    <small>Mock portal preview (disabled in production)</small>
-                  </div>
-                  <div className="dev-pills">
-                    {DEV_PORTAL_PREVIEWS.map((item) => (
-                      <button
-                        key={item.role}
-                        type="button"
-                        className="dev-pill"
-                        onClick={() =>
-                          onDevLogin?.({
-                            role: item.role,
-                            email: item.user.email,
-                            name: item.user.name,
-                          })
-                        }
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </form>
           )}
 
