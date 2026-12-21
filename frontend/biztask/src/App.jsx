@@ -1,0 +1,1948 @@
+import { useEffect, useState } from 'react';
+import DashboardLayout from './components/layout/DashboardLayout';
+import ModulePlaceholder from './components/placeholders/ModulePlaceholder';
+import {
+  MOCK_ADMIN_USER,
+  MOCK_CLIENT_USER,
+  MOCK_EMPLOYEE_USER,
+  MOCK_SUPER_ADMIN_USER,
+  MOCK_TEAM_LEAD_USER,
+} from './config/mockSession';
+import {
+  buildPortalPath,
+  canAccessPortalRoute,
+  getPortalHomePath,
+  getPortalNavigation,
+  parsePortalPathname,
+  PORTAL_ROLES,
+  resolveAuthenticatedPortalRoute,
+} from './config/navigation';
+import {
+  canNavigateRelatedModule,
+  createMockActivityEntry,
+  INITIAL_ACTIVITY_LOGS,
+} from './data/activityLogsData';
+import {
+  ENHANCED_MOCK_NOTIFICATIONS,
+  INITIAL_GENERAL_PREFERENCES,
+  INITIAL_NOTIFICATION_PREFERENCES,
+  INITIAL_ORGANIZATION_SETTINGS,
+  MOCK_ADMIN_NOTIFICATIONS,
+  MOCK_CLIENT_NOTIFICATIONS,
+  MOCK_EMPLOYEE_NOTIFICATIONS,
+  MOCK_TEAM_LEAD_NOTIFICATIONS,
+} from './data/settingsNotificationsData';
+import {
+  buildInitialAttendanceRecords,
+  INITIAL_LEAVE_WFH_REQUESTS,
+} from './data/attendanceData';
+import {
+  INITIAL_CLIENTS,
+  INITIAL_CLIENT_WORK_REQUESTS,
+  INITIAL_ONBOARDING_REQUESTS,
+} from './data/clientManagementData';
+import { INITIAL_CONTENT_ITEMS } from './data/contentCalendarData';
+import { buildInitials, INITIAL_EMPLOYEES } from './data/employeeManagementData';
+import { INITIAL_CLIENT_GROWTH_METRICS } from './data/growthAnalyticsData';
+import { INITIAL_INVOICES } from './data/invoicesFinanceData';
+import { INITIAL_MEETINGS } from './data/meetingsData';
+import { INITIAL_LEADS } from './data/salesPipelineData';
+import { INITIAL_TASKS } from './data/taskManagementData';
+import { INITIAL_TEAMS } from './data/teamManagementData';
+import {
+  buildInitialUserAccounts,
+  getCreatablePortalRoles,
+  getNextLinkedEmployeeId,
+  getNextUserAccountId,
+  getPortalRedirectMetadata,
+  isProtectedPortalAccount,
+  syncAccountsWithClients,
+  syncAccountsWithEmployees,
+} from './data/userAccessData';
+import ActivityLogsPage from './pages/ActivityLogsPage';
+import AttendanceLeavePage from './pages/AttendanceLeavePage';
+import ClientDashboard from './pages/ClientDashboard';
+import ClientGrowthPage from './pages/ClientGrowthPage';
+import ClientInvoicesPage from './pages/ClientInvoicesPage';
+import ClientManagementPage from './pages/ClientManagementPage';
+import ClientReviewsPage from './pages/ClientReviewsPage';
+import ClientWorkRequestsPage from './pages/ClientWorkRequestsPage';
+import ContentCalendarPage from './pages/ContentCalendarPage';
+import EmployeeAttendancePage from './pages/EmployeeAttendancePage';
+import EmployeeDailyReportPage from './pages/EmployeeDailyReportPage';
+import EmployeeDashboard from './pages/EmployeeDashboard';
+import EmployeeManagementPage from './pages/EmployeeManagementPage';
+import EmployeeMyTeamPage from './pages/EmployeeMyTeamPage';
+import EmployeeSubmissionsPage from './pages/EmployeeSubmissionsPage';
+import GrowthAnalyticsPage from './pages/GrowthAnalyticsPage';
+import InvoicesFinancePage from './pages/InvoicesFinancePage';
+import LandingPage from './pages/LandingPage';
+import LoginPage from './pages/LoginPage';
+import {
+  loginUser,
+  changeUserPassword,
+} from './services/authService';
+import MeetingsPage from './pages/MeetingsPage';
+import MyTasksPage from './pages/MyTasksPage';
+import MyTeamPage from './pages/MyTeamPage';
+import ReviewsReportsPage from './pages/ReviewsReportsPage';
+import SalesPipelinePage from './pages/SalesPipelinePage';
+import SettingsPage from './pages/SettingsPage';
+import SuperAdminDashboard from './pages/SuperAdminDashboard';
+import TaskManagementPage from './pages/TaskManagementPage';
+import TeamAnalyticsPage from './pages/TeamAnalyticsPage';
+import TeamDailyReportsPage from './pages/TeamDailyReportsPage';
+import TeamLeadDashboard from './pages/TeamLeadDashboard';
+import TeamManagementPage from './pages/TeamManagementPage';
+import TeamProjectsClientsPage from './pages/TeamProjectsClientsPage';
+import TeamTaskReviewsPage from './pages/TeamTaskReviewsPage';
+import TeamTasksPage from './pages/TeamTasksPage';
+
+const PROFILE_VIEW_ID = '__profile__';
+const IS_DEV_MODE = import.meta.env.DEV;
+const DEV_SESSION_KEY = 'biztask_dev_session';
+
+function readDevSession() {
+  if (!IS_DEV_MODE || typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(DEV_SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function getInitialPortalState(authenticatedSession = null) {
+  const effectiveSession = authenticatedSession || readDevSession();
+  if (typeof window === 'undefined') {
+    const role = effectiveSession?.role || PORTAL_ROLES.SUPER_ADMIN;
+    return {
+      viewType: effectiveSession?.role ? 'portal' : 'landing',
+      initialRole: role,
+      initialItemId: effectiveSession?.mustChangePassword ? 'settings' : 'dashboard',
+      unauthorizedRoute: false,
+    };
+  }
+  const parsed = parsePortalPathname(window.location.pathname, PORTAL_ROLES.SUPER_ADMIN);
+  if (parsed.viewType === 'landing' || parsed.viewType === 'login' || parsed.viewType === 'not-found') {
+    return {
+      viewType: parsed.viewType,
+      initialRole: effectiveSession?.role || parsed.routePortalRole || PORTAL_ROLES.SUPER_ADMIN,
+      initialItemId: 'dashboard',
+      unauthorizedRoute: false,
+    };
+  }
+  if (effectiveSession?.role) {
+    const resolved = resolveAuthenticatedPortalRoute(
+      window.location.pathname,
+      effectiveSession.role,
+    );
+    if (resolved.unauthorizedRoute && window.location.pathname !== resolved.redirectPath) {
+      window.history.replaceState(
+        { activeItemId: resolved.itemId, role: resolved.role },
+        '',
+        resolved.redirectPath,
+      );
+    }
+    return {
+      viewType: 'portal',
+      initialRole: resolved.role,
+      initialItemId: effectiveSession.mustChangePassword ? 'settings' : resolved.itemId,
+      attendanceInitialTab: resolved.attendanceInitialTab,
+      unauthorizedRoute: resolved.unauthorizedRoute,
+    };
+  }
+  // Only allow non-Super-Admin portal previews in development mode; production requires backend auth.
+  if (
+    (parsed.routePortalRole === PORTAL_ROLES.ADMIN ||
+      parsed.routePortalRole === PORTAL_ROLES.TEAM_LEAD ||
+      parsed.routePortalRole === PORTAL_ROLES.EMPLOYEE ||
+      parsed.routePortalRole === PORTAL_ROLES.CLIENT) &&
+    !IS_DEV_MODE
+  ) {
+    return {
+      viewType: 'portal',
+      initialRole: PORTAL_ROLES.SUPER_ADMIN,
+      initialItemId: parsed.itemId,
+      unauthorizedRoute: true,
+    };
+  }
+  return {
+    viewType: 'portal',
+    initialRole: parsed.routePortalRole,
+    initialItemId: parsed.itemId,
+    attendanceInitialTab: parsed.attendanceInitialTab,
+    unauthorizedRoute: false,
+  };
+}
+
+export default function App({ authenticatedSession = null, onSessionLogout = null }) {
+  const [backendSession, setBackendSession] = useState(authenticatedSession);
+  const [initialPortal] = useState(() => getInitialPortalState(authenticatedSession));
+  const [viewType, setViewType] = useState(initialPortal.viewType);
+  const [activeRole, setActiveRole] = useState(initialPortal.initialRole);
+  const [routeGuardNotice, setRouteGuardNotice] = useState(initialPortal.unauthorizedRoute);
+  const { portalLabel, items: navItems } = getPortalNavigation(activeRole);
+
+  const [activeItemId, setActiveItemId] = useState(initialPortal.initialItemId);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [usersByRole, setUsersByRole] = useState({
+    [PORTAL_ROLES.SUPER_ADMIN]: MOCK_SUPER_ADMIN_USER,
+    [PORTAL_ROLES.ADMIN]: MOCK_ADMIN_USER,
+    [PORTAL_ROLES.TEAM_LEAD]: MOCK_TEAM_LEAD_USER,
+    [PORTAL_ROLES.EMPLOYEE]: MOCK_EMPLOYEE_USER,
+    [PORTAL_ROLES.CLIENT]: MOCK_CLIENT_USER,
+  });
+  const baseUser = usersByRole[activeRole] || MOCK_SUPER_ADMIN_USER;
+  const currentUser = backendSession?.user
+  ? { ...baseUser, ...backendSession.user }
+  : baseUser;
+
+  const [organizationSettings, setOrganizationSettings] = useState(
+    INITIAL_ORGANIZATION_SETTINGS,
+  );
+  const [notificationPrefsByRole, setNotificationPrefsByRole] = useState({
+    [PORTAL_ROLES.SUPER_ADMIN]: INITIAL_NOTIFICATION_PREFERENCES,
+    [PORTAL_ROLES.ADMIN]: INITIAL_NOTIFICATION_PREFERENCES,
+    [PORTAL_ROLES.TEAM_LEAD]: INITIAL_NOTIFICATION_PREFERENCES,
+    [PORTAL_ROLES.EMPLOYEE]: INITIAL_NOTIFICATION_PREFERENCES,
+    [PORTAL_ROLES.CLIENT]: INITIAL_NOTIFICATION_PREFERENCES,
+  });
+  const [generalPrefsByRole, setGeneralPrefsByRole] = useState({
+    [PORTAL_ROLES.SUPER_ADMIN]: INITIAL_GENERAL_PREFERENCES,
+    [PORTAL_ROLES.ADMIN]: INITIAL_GENERAL_PREFERENCES,
+    [PORTAL_ROLES.TEAM_LEAD]: INITIAL_GENERAL_PREFERENCES,
+    [PORTAL_ROLES.EMPLOYEE]: INITIAL_GENERAL_PREFERENCES,
+    [PORTAL_ROLES.CLIENT]: INITIAL_GENERAL_PREFERENCES,
+  });
+  const [settingsInitialSection, setSettingsInitialSection] = useState('profile');
+  const [notificationsByRole, setNotificationsByRole] = useState({
+    [PORTAL_ROLES.SUPER_ADMIN]: ENHANCED_MOCK_NOTIFICATIONS,
+    [PORTAL_ROLES.ADMIN]: MOCK_ADMIN_NOTIFICATIONS,
+    [PORTAL_ROLES.TEAM_LEAD]: MOCK_TEAM_LEAD_NOTIFICATIONS,
+    [PORTAL_ROLES.EMPLOYEE]: MOCK_EMPLOYEE_NOTIFICATIONS,
+    [PORTAL_ROLES.CLIENT]: MOCK_CLIENT_NOTIFICATIONS,
+  });
+  const notifications = notificationsByRole[activeRole] || ENHANCED_MOCK_NOTIFICATIONS;
+  const notificationPrefs =
+    notificationPrefsByRole[activeRole] || INITIAL_NOTIFICATION_PREFERENCES;
+  const generalPrefs = generalPrefsByRole[activeRole] || INITIAL_GENERAL_PREFERENCES;
+  const [logoutNotice, setLogoutNotice] = useState(false);
+  const [openTaskCreateSignal, setOpenTaskCreateSignal] = useState(false);
+  const [openTaskIdSignal, setOpenTaskIdSignal] = useState(null);
+  const [openReviewTaskIdSignal, setOpenReviewTaskIdSignal] = useState(null);
+  const [openMeetingIdSignal, setOpenMeetingIdSignal] = useState(null);
+  const [clientInitialTab, setClientInitialTab] = useState('all');
+  const [employeeAttendanceTab, setEmployeeAttendanceTab] = useState(
+    () => initialPortal.attendanceInitialTab || 'today',
+  );
+
+  useEffect(() => {
+    if (
+      typeof window !== 'undefined' &&
+      initialPortal.initialRole === PORTAL_ROLES.EMPLOYEE &&
+      initialPortal.attendanceInitialTab &&
+      window.location.pathname !== '/employee/attendance'
+    ) {
+      window.history.replaceState(
+        { activeItemId: 'attendance', role: PORTAL_ROLES.EMPLOYEE },
+        '',
+        '/employee/attendance',
+      );
+    }
+  }, [initialPortal]);
+  const [sharedTasks, setSharedTasks] = useState(INITIAL_TASKS);
+  const [sharedEmployees, setSharedEmployees] = useState(INITIAL_EMPLOYEES);
+  const [sharedTeams, setSharedTeams] = useState(INITIAL_TEAMS);
+  const [sharedClients, setSharedClients] = useState(INITIAL_CLIENTS);
+  const [sharedOnboardingRequests, setSharedOnboardingRequests] = useState(
+    INITIAL_ONBOARDING_REQUESTS,
+  );
+  const [sharedLeads, setSharedLeads] = useState(INITIAL_LEADS);
+  const [sharedMeetings, setSharedMeetings] = useState(INITIAL_MEETINGS);
+  const [sharedContentItems, setSharedContentItems] = useState(INITIAL_CONTENT_ITEMS);
+  const [sharedAttendanceRecords, setSharedAttendanceRecords] = useState(() =>
+    buildInitialAttendanceRecords(INITIAL_EMPLOYEES),
+  );
+  const [sharedLeaveRequests, setSharedLeaveRequests] = useState(INITIAL_LEAVE_WFH_REQUESTS);
+  const [sharedInvoices, setSharedInvoices] = useState(INITIAL_INVOICES);
+  const [sharedClientMetrics, setSharedClientMetrics] = useState(INITIAL_CLIENT_GROWTH_METRICS);
+  const [sharedActivityLogs, setSharedActivityLogs] = useState(INITIAL_ACTIVITY_LOGS);
+  const [sharedDailyReportReviews, setSharedDailyReportReviews] = useState({});
+  const [sharedEmployeeDailyReports, setSharedEmployeeDailyReports] = useState({});
+  const [sharedWorkRequests, setSharedWorkRequests] = useState(INITIAL_CLIENT_WORK_REQUESTS);
+  const [sharedUserAccounts, setSharedUserAccounts] = useState(() =>
+    buildInitialUserAccounts(INITIAL_EMPLOYEES, INITIAL_CLIENTS),
+  );
+
+  const handleEmployeesSync = (updaterOrNext) => {
+    const nextEmployees =
+      typeof updaterOrNext === 'function' ? updaterOrNext(sharedEmployees) : updaterOrNext;
+    setSharedEmployees(nextEmployees);
+    setSharedUserAccounts((prevAccounts) =>
+      syncAccountsWithEmployees(prevAccounts, nextEmployees),
+    );
+  };
+
+  const handleClientsSync = (updaterOrNext) => {
+    const nextClients =
+      typeof updaterOrNext === 'function' ? updaterOrNext(sharedClients) : updaterOrNext;
+    setSharedClients(nextClients);
+    setSharedUserAccounts((prevAccounts) =>
+      syncAccountsWithClients(prevAccounts, nextClients),
+    );
+  };
+
+  const handleCreateUserAccount = (formData) => {
+    if (!getCreatablePortalRoles(activeRole).includes(formData.role)) {
+      return {
+        type: 'error',
+        message: 'Unauthorized: Account creation for this role is not permitted for the current portal.',
+      };
+    }
+
+    const portalMeta = getPortalRedirectMetadata(formData.role);
+    const nextUsrId = getNextUserAccountId(sharedUserAccounts);
+    const isClient = formData.role === 'Client';
+    const pickedClient = isClient
+      ? sharedClients.find((c) => c.id === formData.clientId) || null
+      : null;
+
+    if (isClient && !pickedClient) {
+      return { message: 'Client account requires an approved client record.' };
+    }
+
+    const pickedTeam = !isClient
+      ? sharedTeams.find((t) => t.id === formData.teamId) || null
+      : null;
+    const linkedEmployeeId = !isClient
+      ? getNextLinkedEmployeeId(sharedEmployees)
+      : null;
+
+    if (!isClient) {
+      const teamLead = pickedTeam
+        ? sharedEmployees.find((e) => e.id === pickedTeam.teamLeadId)
+        : null;
+      const newEmp = {
+        id: linkedEmployeeId,
+        fullName: formData.fullName,
+        initials: buildInitials(formData.fullName),
+        avatarUrl: null,
+        email: formData.email,
+        contactNumber: formData.contactNumber,
+        designation:
+          formData.designation ||
+          (formData.role === 'Admin'
+            ? 'Operations Administrator'
+            : formData.role === 'Team Lead'
+              ? 'Team Lead'
+              : 'Team Member'),
+        department: formData.department,
+        teamId: pickedTeam?.id || '',
+        teamName: pickedTeam?.name || 'Cross-team',
+        role: formData.role,
+        reportingManagerId: teamLead?.id || 'EMP-1001',
+        reportingManagerName: teamLead?.fullName || 'Aarav Mehta',
+        joiningDate: '2026-12-18',
+        status: 'Active',
+        responsibilities: [
+          `Provisioned for ${portalMeta.portalLabel} portal access (first-login password change pending).`,
+        ],
+        taskMetrics: { totalAssigned: 0, completed: 0, pending: 0, overdue: 0 },
+        monthlyAttendance: {
+          monthLabel: 'December 2026',
+          present: 0,
+          absent: 0,
+          leave: 0,
+          halfDay: 0,
+          wfh: 0,
+        },
+        recentActivity: [
+          {
+            id: `ea-${Date.now()}`,
+            title: 'Portal account provisioned',
+            detail: 'Invitation pending backend temporary credential email.',
+            timestamp: 'Just now',
+          },
+        ],
+      };
+      setSharedEmployees((prev) => [newEmp, ...prev]);
+    }
+
+    const newAccount = {
+      id: nextUsrId,
+      fullName: formData.fullName,
+      initials: buildInitials(formData.fullName),
+      avatarUrl: null,
+      email: formData.email,
+      contactNumber: formData.contactNumber,
+      role: formData.role,
+      accountStatus: 'Invitation Pending',
+      mustChangePassword: true,
+      isInitialSuperAdmin: false,
+      isProtected: formData.role === 'Admin',
+      department: isClient ? '' : formData.department,
+      teamId: isClient ? pickedClient?.assignedTeamId || '' : pickedTeam?.id || '',
+      teamName: isClient ? '' : pickedTeam?.name || '',
+      designation: isClient
+        ? `Client Contact · ${pickedClient?.companyName}`
+        : formData.designation || formData.role,
+      linkedEmployeeId,
+      linkedClientId: pickedClient?.id || null,
+      clientCompanyName: pickedClient?.companyName || '',
+      portalLabel: portalMeta.portalLabel,
+      portalRedirectPath: portalMeta.redirectPath,
+      invitationState:
+        'Mock invitation queued (backend generates & emails temporary password)',
+      lastInviteSentAt: 'Just now (Dec 18, 2026)',
+      lastPasswordResetAt: null,
+      createdAt: '2026-12-18',
+    };
+
+    setSharedUserAccounts((prev) => [newAccount, ...prev]);
+    appendDemoActivity({
+      module: 'Settings & Authorization',
+      moduleRouteId: 'settings',
+      activityType: 'Account & Role',
+      actionDescription: `Provisioned ${formData.role} portal account ${nextUsrId} for ${formData.fullName} (invitation pending; backend emails temporary credential).`,
+      relatedEntityId: nextUsrId,
+      outcome: 'Success',
+      updatedValues: {
+        role: formData.role,
+        accountStatus: 'Invitation Pending',
+        mustChangePassword: true,
+        targetPortal: portalMeta.portalLabel,
+      },
+    });
+
+    return {
+      message: `Mock account ${nextUsrId} (${formData.role}) created with status "Invitation Pending". Backend API will generate temporary login credentials and require password change on first login.`,
+    };
+  };
+
+  const handleUserAccountAction = ({ type, account }) => {
+    if (!account || isProtectedPortalAccount(account)) {
+      return {
+        type: 'error',
+        message:
+          'Protected Super Admin and Admin accounts cannot be modified, deactivated, or reset from this panel.',
+      };
+    }
+
+    if (type === 'resend-invite') {
+      setSharedUserAccounts((prev) =>
+        prev.map((acc) =>
+          acc.id === account.id
+            ? {
+                ...acc,
+                lastInviteSentAt: 'Just now (Dec 18, 2026)',
+                invitationState:
+                  'Re-sent mock invitation (backend emails fresh temporary credential)',
+              }
+            : acc,
+        ),
+      );
+      appendDemoActivity({
+        module: 'Settings & Authorization',
+        moduleRouteId: 'settings',
+        activityType: 'Account & Role',
+        actionDescription: `Requested backend invitation resend for ${account.fullName} (${account.id}).`,
+        relatedEntityId: account.id,
+        outcome: 'Updated',
+      });
+      return `Mock invitation resend queued for ${account.email} (backend issues temporary password via email).`;
+    }
+
+    if (type === 'reset-password') {
+      setSharedUserAccounts((prev) =>
+        prev.map((acc) =>
+          acc.id === account.id
+            ? {
+                ...acc,
+                accountStatus: 'Password Change Required',
+                mustChangePassword: true,
+                lastPasswordResetAt: 'Just now (Dec 18, 2026)',
+                invitationState:
+                  'Backend password reset queued (first-login change enforced)',
+              }
+            : acc,
+        ),
+      );
+      appendDemoActivity({
+        module: 'Settings & Authorization',
+        moduleRouteId: 'settings',
+        activityType: 'Security & Access',
+        actionDescription: `Initiated backend password reset for ${account.fullName} (${account.id}); first-login reset enforced.`,
+        relatedEntityId: account.id,
+        outcome: 'Warning',
+        updatedValues: { accountStatus: 'Password Change Required' },
+      });
+      return `Password reset workflow queued for ${account.email}. Status set to "Password Change Required".`;
+    }
+
+    if (type === 'toggle-status') {
+      const nextIsInactive = account.accountStatus !== 'Inactive';
+      const nextAccountStatus = nextIsInactive
+        ? 'Inactive'
+        : account.mustChangePassword
+          ? 'Password Change Required'
+          : 'Active';
+      const nextEntityStatus = nextIsInactive ? 'Inactive' : 'Active';
+
+      setSharedUserAccounts((prev) =>
+        prev.map((acc) =>
+          acc.id === account.id ? { ...acc, accountStatus: nextAccountStatus } : acc,
+        ),
+      );
+
+      if (account.linkedEmployeeId) {
+        setSharedEmployees((prev) =>
+          prev.map((emp) =>
+            emp.id === account.linkedEmployeeId ? { ...emp, status: nextEntityStatus } : emp,
+          ),
+        );
+      }
+      if (account.linkedClientId) {
+        setSharedClients((prev) =>
+          prev.map((cli) =>
+            cli.id === account.linkedClientId ? { ...cli, status: nextEntityStatus } : cli,
+          ),
+        );
+      }
+
+      appendDemoActivity({
+        module: 'Settings & Authorization',
+        moduleRouteId: 'settings',
+        activityType: 'Account & Role',
+        actionDescription: `Changed account status for ${account.fullName} (${account.id}) to ${nextAccountStatus}.`,
+        relatedEntityId: account.id,
+        outcome: nextIsInactive ? 'Warning' : 'Updated',
+        previousValues: { accountStatus: account.accountStatus },
+        updatedValues: { accountStatus: nextAccountStatus },
+      });
+      return `Account ${account.id} updated to ${nextAccountStatus} across linked directories.`;
+    }
+
+    return null;
+  };
+
+  const appendDemoActivity = (spec) => {
+    setSharedActivityLogs((prev) => [
+      createMockActivityEntry({
+        idSuffix: 9017 + prev.length,
+        user: currentUser,
+        ...spec,
+      }),
+      ...prev,
+    ]);
+  };
+
+  const handleEmitReviewNotifications = (events = []) => {
+    if (!Array.isArray(events) || events.length === 0) return;
+    setNotificationsByRole((prev) => {
+      const next = { ...prev };
+      const mapped = events.map((ev, idx) => ({
+        id: `notif-rev-${Date.now()}-${idx}`,
+        category: ev.category || 'Task Review',
+        title: ev.title,
+        detail: ev.detail,
+        time: 'Just now',
+        date: '2026-12-18',
+        unread: true,
+        moduleRouteId: ev.moduleRouteId || 'reviews-reports',
+        relatedRecordId: ev.relatedRecordId,
+        iconName: ev.iconName || 'reviews-reports',
+        targetRole: ev.targetRole,
+        recipientName: ev.recipientName,
+      }));
+      // Queue targeted notifications for Employee/Client portals + notify Super Admin/Admin oversight feeds
+      events.forEach((ev, idx) => {
+        const portalKey = ev.targetRole;
+        if (portalKey) {
+          next[portalKey] = [mapped[idx], ...(next[portalKey] || [])];
+        }
+      });
+      const adminAlerts = mapped.map((m) => ({
+        ...m,
+        moduleRouteId: 'reviews-reports',
+      }));
+      next[PORTAL_ROLES.SUPER_ADMIN] = [...adminAlerts, ...(next[PORTAL_ROLES.SUPER_ADMIN] || [])];
+      next[PORTAL_ROLES.ADMIN] = [...adminAlerts, ...(next[PORTAL_ROLES.ADMIN] || [])];
+      return next;
+    });
+  };
+
+  // Sync browser back/forward navigation without adding external routing libraries
+  useEffect(() => {
+    const handlePopState = () => {
+      const parsed = parsePortalPathname(window.location.pathname, activeRole);
+      if (
+        parsed.viewType === 'landing' ||
+        parsed.viewType === 'login' ||
+        parsed.viewType === 'not-found'
+      ) {
+        setViewType(parsed.viewType);
+        setRouteGuardNotice(false);
+        return;
+      }
+      setViewType('portal');
+      if (parsed.routePortalRole !== activeRole && !IS_DEV_MODE) {
+        if (!canAccessPortalRoute(activeRole, parsed.routePortalRole)) {
+          setRouteGuardNotice(true);
+        }
+        return;
+      }
+      setRouteGuardNotice(false);
+      if (IS_DEV_MODE && parsed.routePortalRole !== activeRole) {
+        setActiveRole(parsed.routePortalRole);
+      }
+      setActiveItemId(parsed.itemId);
+      if (parsed.attendanceInitialTab) {
+        setEmployeeAttendanceTab(parsed.attendanceInitialTab);
+      } else if (parsed.itemId === 'attendance') {
+        setEmployeeAttendanceTab('today');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [activeRole]);
+
+  const navigateTo = (targetId, options = {}) => {
+    const nextRole = options.portalRole || activeRole;
+    const nextNavItems = getPortalNavigation(nextRole).items;
+    let resolvedTargetId = targetId;
+    if (nextRole === PORTAL_ROLES.EMPLOYEE) {
+      if (targetId === 'attendance-history') {
+        resolvedTargetId = 'attendance';
+        setEmployeeAttendanceTab('history');
+      } else if (targetId === 'leave-wfh') {
+        resolvedTargetId = 'attendance';
+        setEmployeeAttendanceTab('leave-wfh');
+      } else if (targetId === 'attendance') {
+        setEmployeeAttendanceTab(options.attendanceTab || 'today');
+      }
+    }
+    setActiveItemId(resolvedTargetId);
+    setRouteGuardNotice(false);
+    setOpenTaskCreateSignal(Boolean(resolvedTargetId === 'tasks' && options.openCreate));
+    setOpenTaskIdSignal(
+      resolvedTargetId === 'tasks' && options.openTaskId ? options.openTaskId : null,
+    );
+    setOpenReviewTaskIdSignal(
+      resolvedTargetId === 'reviews-reports' && options.openReviewTaskId
+        ? options.openReviewTaskId
+        : null,
+    );
+    setOpenMeetingIdSignal(
+      resolvedTargetId === 'meetings' && options.openMeetingId ? options.openMeetingId : null,
+    );
+    setClientInitialTab(
+      resolvedTargetId === 'clients' && options.initialTab ? options.initialTab : 'all',
+    );
+    if (resolvedTargetId === 'settings') {
+      setSettingsInitialSection(options.section || 'profile');
+    } else if (resolvedTargetId === PROFILE_VIEW_ID) {
+      setSettingsInitialSection('profile');
+    }
+    const targetPath = buildPortalPath(nextRole, resolvedTargetId, nextNavItems);
+
+    if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+      window.history.pushState({ activeItemId: resolvedTargetId, role: nextRole }, '', targetPath);
+    }
+  };
+
+  const handleDevPortalSwitch = (nextRole) => {
+    if (!IS_DEV_MODE) return;
+    if (
+      nextRole !== PORTAL_ROLES.SUPER_ADMIN &&
+      nextRole !== PORTAL_ROLES.ADMIN &&
+      nextRole !== PORTAL_ROLES.TEAM_LEAD &&
+      nextRole !== PORTAL_ROLES.EMPLOYEE &&
+      nextRole !== PORTAL_ROLES.CLIENT
+    ) {
+      return;
+    }
+    const nextItems = getPortalNavigation(nextRole).items;
+    const isAllowedInNextPortal =
+      activeItemId === PROFILE_VIEW_ID || nextItems.some((item) => item.id === activeItemId);
+    const nextItemId = isAllowedInNextPortal ? activeItemId : 'dashboard';
+    setActiveRole(nextRole);
+    setLogoutNotice(false);
+    setRouteGuardNotice(false);
+    navigateTo(nextItemId, { portalRole: nextRole });
+  };
+
+  const isProfileView = activeItemId === PROFILE_VIEW_ID;
+  const isSettingsView = activeItemId === 'settings';
+  const activeItem = navItems.find((item) => item.id === activeItemId) || navItems[0];
+  const dynamicTitle = isProfileView
+    ? 'My Profile'
+    : isSettingsView
+      ? 'Settings & Notifications'
+      : activeItem.label;
+
+  useEffect(() => {
+    if (viewType === 'landing') {
+      document.title = 'BizTask — Where People, Projects and Progress Come Together';
+      return;
+    }
+    if (viewType === 'login') {
+      document.title = 'Sign in — BizTask';
+      return;
+    }
+    if (viewType === 'not-found') {
+      document.title = 'Page Not Found — BizTask';
+      return;
+    }
+    const prefix =
+      activeRole === PORTAL_ROLES.ADMIN
+        ? 'Admin · '
+        : activeRole === PORTAL_ROLES.TEAM_LEAD
+          ? 'Team Lead · '
+          : activeRole === PORTAL_ROLES.EMPLOYEE
+            ? 'Employee · '
+            : activeRole === PORTAL_ROLES.CLIENT
+              ? 'Client · '
+              : '';
+    document.title = `${dynamicTitle} — ${prefix}BizTask`;
+  }, [viewType, dynamicTitle, activeRole]);
+
+  const navigatePublic = (targetPath) => {
+    const nextView = targetPath === '/login' ? 'login' : 'landing';
+    setViewType(nextView);
+    setLogoutNotice(false);
+    setRouteGuardNotice(false);
+    if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+      window.history.pushState({ viewType: nextView }, '', targetPath);
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+   const handleBackendLogin = async ({ email, password }) => {
+   const session = await loginUser({ email, password });
+
+   const normalizedSession = {
+    token: session.token,
+    role: PORTAL_ROLES.SUPER_ADMIN,
+    mustChangePassword: session.mustChangePassword,
+    user: {
+      ...session.user,
+      name: session.user.fullName,
+      role: PORTAL_ROLES.SUPER_ADMIN,
+    },
+   };
+
+   setBackendSession(normalizedSession);
+
+   if (!session.mustChangePassword) {
+    const resolved = resolveAuthenticatedPortalRoute(
+      '/',
+      PORTAL_ROLES.SUPER_ADMIN
+    );
+
+    setActiveRole(resolved.role);
+    setActiveItemId(resolved.itemId);
+    setViewType('portal');
+   }
+
+   return normalizedSession;
+   };
+
+  const handleBackendFirstLoginPasswordChange = async ({
+  currentPassword,
+  newPassword,
+  session,
+  }) => {
+  await changeUserPassword({
+    currentPassword,
+    newPassword,
+    session,
+  });
+
+  const updatedSession = {
+    ...session,
+    mustChangePassword: false,
+  };
+
+  setBackendSession(updatedSession);
+
+  const resolved = resolveAuthenticatedPortalRoute(
+    '/',
+    PORTAL_ROLES.SUPER_ADMIN
+  );
+
+  setActiveRole(resolved.role);
+  setActiveItemId(resolved.itemId);
+  setViewType('portal');
+
+  return updatedSession;
+  };
+
+  const handleDevLogin = ({ role, email, name }) => {
+    if (!IS_DEV_MODE) return;
+    try {
+      window.sessionStorage.setItem(DEV_SESSION_KEY, JSON.stringify({ role, email, name }));
+    } catch {
+      // ignore storage errors
+    }
+    const resolved = resolveAuthenticatedPortalRoute('/', role);
+    setActiveRole(resolved.role);
+    setActiveItemId(resolved.itemId);
+    setViewType('portal');
+    setLogoutNotice(false);
+    setRouteGuardNotice(false);
+    if (typeof window !== 'undefined' && window.location.pathname !== resolved.redirectPath) {
+      window.history.pushState(
+        { activeItemId: resolved.itemId, role: resolved.role },
+        '',
+        resolved.redirectPath,
+      );
+    }
+  };
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const matchingModules = normalizedQuery
+    ? navItems.filter(
+        (item) =>
+          item.label.toLowerCase().includes(normalizedQuery) ||
+          item.description.toLowerCase().includes(normalizedQuery),
+      )
+    : [];
+
+  const handleMarkAllRead = () => {
+    setNotificationsByRole((prev) => ({
+      ...prev,
+      [activeRole]: (prev[activeRole] || []).map((n) => ({ ...n, unread: false })),
+    }));
+  };
+
+  const handleSelectNotification = (item) => {
+    if (!item) return;
+    setNotificationsByRole((prev) => ({
+      ...prev,
+      [activeRole]: (prev[activeRole] || []).map((n) =>
+        n.id === item.id ? { ...n, unread: false } : n,
+      ),
+    }));
+    const routeId = item.moduleRouteId || item.targetModuleId;
+    if (
+      routeId &&
+      navItems.some((n) => n.id === routeId) &&
+      canNavigateRelatedModule(activeRole, routeId)
+    ) {
+      const options = { ...(item.targetOptions || {}) };
+      if (routeId === 'tasks' && String(item.relatedRecordId || '').startsWith('TSK-')) {
+        options.openTaskId = item.relatedRecordId;
+      } else if (
+        routeId === 'reviews-reports' &&
+        String(item.relatedRecordId || '').startsWith('TSK-')
+      ) {
+        options.openReviewTaskId = item.relatedRecordId;
+      } else if (routeId === 'meetings' && String(item.relatedRecordId || '').startsWith('MTG-')) {
+        options.openMeetingId = item.relatedRecordId;
+      } else if (routeId === 'clients' && String(item.relatedRecordId || '').startsWith('ONB-')) {
+        options.initialTab = 'onboarding';
+      }
+      navigateTo(routeId, options);
+    }
+  };
+
+  const handleViewAllNotifications = () => {
+    navigateTo('settings', { section: 'notifications' });
+  };
+
+  const handleLogout = () => {
+    setLogoutNotice(true);
+    appendDemoActivity({
+      module: 'Authentication',
+      moduleRouteId: 'dashboard',
+      activityType: 'Login & Auth',
+      actionDescription: `Triggered mock ${currentUser.roleTitle} portal logout check.`,
+      relatedEntityId:
+        activeRole === PORTAL_ROLES.ADMIN
+          ? 'SES-ADM-20261218'
+          : activeRole === PORTAL_ROLES.TEAM_LEAD
+            ? 'SES-TL-20261218'
+            : 'SES-20261218-01',
+      outcome: 'Success',
+      updatedValues: { logoutAction: 'Mock demonstration event' },
+    });
+    if (IS_DEV_MODE && typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem(DEV_SESSION_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof onSessionLogout === 'function') {
+      onSessionLogout();
+    } else {
+      navigatePublic('/login');
+    }
+  };
+
+  if (viewType === 'landing') {
+    return <LandingPage onLoginClick={() => navigatePublic('/login')} />;
+  }
+
+  if (viewType === 'login') {
+    return (
+      <LoginPage
+        isDevMode={IS_DEV_MODE}
+        userAccounts={sharedUserAccounts}
+        onBackHome={() => navigatePublic('/')}
+        onDevLogin={handleDevLogin}
+        onBackendLogin={handleBackendLogin}
+        onBackendFirstLoginPasswordChange={handleBackendFirstLoginPasswordChange}
+      />
+    );
+  }
+
+  if (viewType === 'not-found') {
+    return (
+      <div className="min-h-screen bg-[#F8F8F6] flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl border border-[#E4E1E0] bg-white p-7 text-center shadow-sm">
+          <img
+            src="/biztask-logo.png"
+            alt="BizTask"
+            className="mx-auto mb-4 h-9 w-auto object-contain"
+          />
+          <h1 className="text-xl font-bold text-[#292929]">Page Not Found</h1>
+          <p className="mt-2 text-[13px] text-[#5F5D59]">
+            The requested route does not exist or requires portal authentication.
+          </p>
+          <div className="mt-5 flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigatePublic('/')}
+              className="rounded-full border border-[#E4E1E0] bg-white px-4 py-2 text-[13px] font-semibold text-[#292929] hover:bg-[#F8F8F6]"
+            >
+              Go to Home
+            </button>
+            <button
+              type="button"
+              onClick={() => navigatePublic('/login')}
+              className="rounded-full bg-[#292929] px-4 py-2 text-[13px] font-semibold text-white hover:bg-[#1a1a1a]"
+            >
+              Go to Login
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <DashboardLayout
+      role={activeRole}
+      user={currentUser}
+      activeItemId={isProfileView ? null : activeItem.id}
+      pageTitle={dynamicTitle}
+      onSelectItem={navigateTo}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+      notifications={notifications}
+      onMarkAllRead={handleMarkAllRead}
+      onSelectNotification={handleSelectNotification}
+      onViewAllNotifications={handleViewAllNotifications}
+      onOpenProfile={() => navigateTo(PROFILE_VIEW_ID)}
+      onLogout={handleLogout}
+      devPortalSwitch={
+        IS_DEV_MODE
+          ? { activeRole, onSwitchRole: handleDevPortalSwitch }
+          : null
+      }
+    >
+      {routeGuardNotice && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#E9C1C1] bg-[#FBE4E4]/65 px-4 py-3"
+        >
+          <p className="text-[12px] font-medium text-[#8E2A2A]">
+            Portal route protection active: backend authentication is required to switch portal contexts in production builds.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setRouteGuardNotice(false);
+              if (typeof window !== 'undefined') {
+                window.history.replaceState({}, '', getPortalHomePath(activeRole));
+              }
+            }}
+            className="h-[32px] rounded-[24px] bg-[#292929] px-3.5 text-[11px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
+          >
+            Return to {currentUser.roleTitle} Home
+          </button>
+        </div>
+      )}
+      {logoutNotice && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#E4E1E0] bg-[#E7DDC5]/60 px-4 py-3"
+        >
+          <p className="text-[12px] font-medium text-[#292929]">
+            Mock logout triggered for {currentUser.name} ({currentUser.roleTitle}). Backend authentication will handle session termination.
+          </p>
+          <button
+            type="button"
+            onClick={() => setLogoutNotice(false)}
+            className="h-[32px] rounded-[24px] bg-[#292929] px-3.5 text-[11px] font-medium text-white hover:bg-[#3A3A3A] transition-colors duration-150 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {activeRole === PORTAL_ROLES.CLIENT ? (
+        !isProfileView && !isSettingsView && activeItem.id === 'dashboard' ? (
+          <ClientDashboard
+            user={currentUser}
+            clients={sharedClients}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            invoices={sharedInvoices}
+            meetings={sharedMeetings}
+            searchQuery={searchQuery}
+            onClearSearch={() => setSearchQuery('')}
+            onNavigate={navigateTo}
+          />
+        ) : !isProfileView && activeItem.id === 'work-requests' ? (
+          <ClientWorkRequestsPage
+            user={currentUser}
+            workRequests={sharedWorkRequests}
+            onWorkRequestsChange={setSharedWorkRequests}
+            onLogActivity={appendDemoActivity}
+            onNotifyAdmins={(ev) =>
+              setNotificationsByRole((prev) => {
+                const entry = {
+                  id: `wr-notif-${Date.now()}`,
+                  time: 'Just now',
+                  date: '2026-12-18',
+                  unread: true,
+                  ...ev,
+                };
+                return {
+                  ...prev,
+                  [PORTAL_ROLES.SUPER_ADMIN]: [entry, ...(prev[PORTAL_ROLES.SUPER_ADMIN] || [])],
+                  [PORTAL_ROLES.ADMIN]: [entry, ...(prev[PORTAL_ROLES.ADMIN] || [])],
+                };
+              })
+            }
+          />
+        ) : !isProfileView && activeItem.id === 'reviews-notes' ? (
+          <ClientReviewsPage
+            user={currentUser}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            onTasksChange={setSharedTasks}
+            onLogActivity={appendDemoActivity}
+            onNotifyTeam={(ev) =>
+              setNotificationsByRole((prev) => {
+                const entry = {
+                  id: `cli-rev-${Date.now()}`,
+                  time: 'Just now',
+                  date: '2026-12-18',
+                  unread: true,
+                  ...ev,
+                };
+                return {
+                  ...prev,
+                  [PORTAL_ROLES.TEAM_LEAD]: [entry, ...(prev[PORTAL_ROLES.TEAM_LEAD] || [])],
+                  [PORTAL_ROLES.ADMIN]: [entry, ...(prev[PORTAL_ROLES.ADMIN] || [])],
+                  [PORTAL_ROLES.SUPER_ADMIN]: [entry, ...(prev[PORTAL_ROLES.SUPER_ADMIN] || [])],
+                };
+              })
+            }
+          />
+        ) : !isProfileView && activeItem.id === 'invoices' ? (
+          <ClientInvoicesPage user={currentUser} invoices={sharedInvoices} />
+        ) : !isProfileView && activeItem.id === 'content-calendar' ? (
+          <ContentCalendarPage
+            role={activeRole}
+            authenticatedClientId={currentUser.clientId}
+            items={sharedContentItems}
+            clients={sharedClients}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            currentUser={currentUser}
+            onItemsChange={setSharedContentItems}
+            onLogActivity={appendDemoActivity}
+          />
+        ) : !isProfileView && activeItem.id === 'growth' ? (
+          <ClientGrowthPage user={currentUser} clientMetrics={sharedClientMetrics} />
+        ) : !isProfileView && activeItem.id === 'meetings' ? (
+          <MeetingsPage
+            role={activeRole}
+            meetings={sharedMeetings}
+            employees={sharedEmployees}
+            teams={sharedTeams}
+            clients={sharedClients}
+            tasks={sharedTasks}
+            currentUser={currentUser}
+            onMeetingsChange={setSharedMeetings}
+            onLogActivity={appendDemoActivity}
+            openMeetingIdSignal={openMeetingIdSignal}
+            onConsumeMeetingIdSignal={() => setOpenMeetingIdSignal(null)}
+          />
+        ) : isProfileView || isSettingsView ? (
+          <SettingsPage
+            key={`${activeRole}-${isProfileView ? 'profile-view' : `settings-${settingsInitialSection}`}`}
+            role={activeRole}
+            initialSection={isProfileView ? 'profile' : settingsInitialSection}
+            user={currentUser}
+            organization={organizationSettings}
+            notifications={notifications}
+            notificationPreferences={notificationPrefs}
+            generalPreferences={generalPrefs}
+            onSaveProfile={(nextFields) => {
+              const mergedUser = { ...currentUser, ...nextFields };
+              setUsersByRole((prev) => ({
+                ...prev,
+                [activeRole]: mergedUser,
+              }));
+              appendDemoActivity({
+                module: 'Settings & Authorization',
+                moduleRouteId: 'settings',
+                activityType: 'Account & Role',
+                actionDescription: `Updated contact details for ${mergedUser.name} (${mergedUser.companyName}).`,
+                relatedEntityId: mergedUser.id,
+                outcome: 'Success',
+              });
+            }}
+            onToggleNotificationPreference={(prefId, channel) => {
+              setNotificationPrefsByRole((prev) => ({
+                ...prev,
+                [activeRole]: (prev[activeRole] || []).map((pref) =>
+                  pref.id === prefId && !pref.mandatory && channel
+                    ? { ...pref, [channel]: !pref[channel] }
+                    : pref,
+                ),
+              }));
+            }}
+            onMarkAllRead={handleMarkAllRead}
+            onSelectNotification={handleSelectNotification}
+            onSaveGeneralPreferences={(nextPrefs) => {
+              setGeneralPrefsByRole((prev) => ({
+                ...prev,
+                [activeRole]: nextPrefs,
+              }));
+            }}
+            onLogout={handleLogout}
+          />
+        ) : (
+          <ModulePlaceholder
+            portalLabel={portalLabel}
+            activeItem={activeItem}
+            isProfileView={isProfileView}
+            portalPath={buildPortalPath(activeRole, activeItemId, navItems)}
+            user={currentUser}
+            searchQuery={searchQuery}
+            matchingModules={matchingModules}
+            onSelectItem={navigateTo}
+            onClearSearch={() => setSearchQuery('')}
+            logoutNotice={false}
+            onDismissLogoutNotice={() => setLogoutNotice(false)}
+          />
+        )
+      ) : activeRole === PORTAL_ROLES.EMPLOYEE ? (
+        !isProfileView && activeItem.id === 'dashboard' ? (
+          <EmployeeDashboard
+            user={currentUser}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            meetings={sharedMeetings}
+            attendanceRecords={sharedAttendanceRecords}
+            searchQuery={searchQuery}
+            onClearSearch={() => setSearchQuery('')}
+            onNavigate={navigateTo}
+          />
+        ) : !isProfileView && activeItem.id === 'my-tasks' ? (
+          <MyTasksPage
+            user={currentUser}
+            tasks={sharedTasks}
+            onTasksChange={setSharedTasks}
+            onLogActivity={appendDemoActivity}
+          />
+        ) : !isProfileView && activeItem.id === 'task-submissions' ? (
+          <EmployeeSubmissionsPage
+            user={currentUser}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            onTasksChange={setSharedTasks}
+            onLogActivity={appendDemoActivity}
+            onNotifyTeamLead={(ev) =>
+              setNotificationsByRole((prev) => ({
+                ...prev,
+                [PORTAL_ROLES.TEAM_LEAD]: [
+                  {
+                    id: `tl-sub-${Date.now()}`,
+                    time: 'Just now',
+                    date: '2026-12-18',
+                    unread: true,
+                    ...ev,
+                  },
+                  ...(prev[PORTAL_ROLES.TEAM_LEAD] || []),
+                ],
+              }))
+            }
+          />
+        ) : !isProfileView && activeItem.id === 'attendance' ? (
+          <EmployeeAttendancePage
+            key={employeeAttendanceTab}
+            initialTab={employeeAttendanceTab}
+            user={currentUser}
+            employees={sharedEmployees}
+            attendanceRecords={sharedAttendanceRecords}
+            leaveRequests={sharedLeaveRequests}
+            onAttendanceRecordsChange={setSharedAttendanceRecords}
+            onLeaveRequestsChange={setSharedLeaveRequests}
+            onNavigate={navigateTo}
+            onLogActivity={appendDemoActivity}
+            onNotifyApprover={(ev) =>
+              setNotificationsByRole((prev) => ({
+                ...prev,
+                [PORTAL_ROLES.TEAM_LEAD]: [
+                  {
+                    id: `tl-lw-${Date.now()}`,
+                    time: 'Just now',
+                    date: '2026-12-18',
+                    unread: true,
+                    ...ev,
+                  },
+                  ...(prev[PORTAL_ROLES.TEAM_LEAD] || []),
+                ],
+              }))
+            }
+          />
+        ) : !isProfileView && activeItem.id === 'daily-reports' ? (
+          <EmployeeDailyReportPage
+            user={currentUser}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            attendanceRecords={sharedAttendanceRecords}
+            onAttendanceRecordsChange={setSharedAttendanceRecords}
+            submittedReportsByKey={sharedEmployeeDailyReports}
+            onSaveSubmittedReport={(key, report) =>
+              setSharedEmployeeDailyReports((prev) => ({ ...prev, [key]: report }))
+            }
+            onNavigate={navigateTo}
+            onLogActivity={appendDemoActivity}
+          />
+        ) : !isProfileView && activeItem.id === 'meetings' ? (
+          <MeetingsPage
+            role={activeRole}
+            meetings={sharedMeetings}
+            employees={sharedEmployees}
+            teams={sharedTeams}
+            clients={sharedClients}
+            tasks={sharedTasks}
+            currentUser={currentUser}
+            onMeetingsChange={setSharedMeetings}
+            onLogActivity={appendDemoActivity}
+            openMeetingIdSignal={openMeetingIdSignal}
+            onConsumeMeetingIdSignal={() => setOpenMeetingIdSignal(null)}
+          />
+        ) : !isProfileView && activeItem.id === 'content-calendar' ? (
+          <ContentCalendarPage
+            role={activeRole}
+            items={sharedContentItems}
+            clients={sharedClients}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            currentUser={currentUser}
+            onItemsChange={setSharedContentItems}
+            onLogActivity={appendDemoActivity}
+          />
+        ) : !isProfileView && activeItem.id === 'teams' ? (
+          <EmployeeMyTeamPage
+            user={currentUser}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+          />
+        ) : isProfileView || isSettingsView ? (
+          <SettingsPage
+            key={`${activeRole}-${isProfileView ? 'profile-view' : `settings-${settingsInitialSection}`}`}
+            role={activeRole}
+            initialSection={isProfileView ? 'profile' : settingsInitialSection}
+            user={currentUser}
+            organization={organizationSettings}
+            notifications={notifications}
+            notificationPreferences={notificationPrefs}
+            generalPreferences={generalPrefs}
+            onSaveProfile={(nextFields) => {
+              const mergedUser = { ...currentUser, ...nextFields };
+              setUsersByRole((prev) => ({
+                ...prev,
+                [activeRole]: mergedUser,
+              }));
+              if (mergedUser.linkedEmployeeId) {
+                handleEmployeesSync((prev) =>
+                  prev.map((emp) =>
+                    emp.id === mergedUser.linkedEmployeeId
+                      ? {
+                          ...emp,
+                          fullName: mergedUser.name,
+                          initials: mergedUser.initials,
+                          email: mergedUser.email,
+                          contactNumber: mergedUser.phone,
+                          avatarUrl: mergedUser.avatarUrl,
+                        }
+                      : emp,
+                  ),
+                );
+              }
+              appendDemoActivity({
+                module: 'Settings & Authorization',
+                moduleRouteId: 'settings',
+                activityType: 'Account & Role',
+                actionDescription: `Updated profile information for ${mergedUser.name}.`,
+                relatedEntityId: mergedUser.id,
+                outcome: 'Success',
+              });
+            }}
+            onToggleNotificationPreference={(prefId, channel) => {
+              setNotificationPrefsByRole((prev) => ({
+                ...prev,
+                [activeRole]: (prev[activeRole] || []).map((pref) =>
+                  pref.id === prefId && !pref.mandatory && channel
+                    ? { ...pref, [channel]: !pref[channel] }
+                    : pref,
+                ),
+              }));
+            }}
+            onMarkAllRead={handleMarkAllRead}
+            onSelectNotification={handleSelectNotification}
+            onSaveGeneralPreferences={(nextPrefs) => {
+              setGeneralPrefsByRole((prev) => ({
+                ...prev,
+                [activeRole]: nextPrefs,
+              }));
+              appendDemoActivity({
+                module: 'Settings & Authorization',
+                moduleRouteId: 'settings',
+                activityType: 'Account & Role',
+                actionDescription: 'Updated general date, time, and timezone display preferences.',
+                relatedEntityId: 'PREF-UI-01',
+                outcome: 'Success',
+              });
+            }}
+            onLogout={handleLogout}
+          />
+        ) : (
+          <ModulePlaceholder
+            portalLabel={portalLabel}
+            activeItem={activeItem}
+            isProfileView={isProfileView}
+            portalPath={buildPortalPath(activeRole, activeItemId, navItems)}
+            user={currentUser}
+            searchQuery={searchQuery}
+            matchingModules={matchingModules}
+            onSelectItem={navigateTo}
+            onClearSearch={() => setSearchQuery('')}
+            logoutNotice={false}
+            onDismissLogoutNotice={() => setLogoutNotice(false)}
+          />
+        )
+      ) : activeRole === PORTAL_ROLES.TEAM_LEAD ? (
+        !isProfileView && activeItem.id === 'dashboard' ? (
+          <TeamLeadDashboard
+            user={currentUser}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            meetings={sharedMeetings}
+            attendanceRecords={sharedAttendanceRecords}
+            searchQuery={searchQuery}
+            onClearSearch={() => setSearchQuery('')}
+            onNavigate={navigateTo}
+          />
+        ) : !isProfileView && activeItem.id === 'my-tasks' ? (
+          <MyTasksPage
+            user={currentUser}
+            tasks={sharedTasks}
+            onTasksChange={setSharedTasks}
+            onLogActivity={appendDemoActivity}
+          />
+        ) : !isProfileView && activeItem.id === 'tasks' ? (
+          <TeamTasksPage
+            user={currentUser}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            clients={sharedClients}
+            attendanceRecords={sharedAttendanceRecords}
+            openTaskIdSignal={openTaskIdSignal}
+            onConsumeTaskIdSignal={() => setOpenTaskIdSignal(null)}
+            onTasksChange={setSharedTasks}
+            onNavigateReviews={() => navigateTo('reviews-reports')}
+            onLogActivity={appendDemoActivity}
+          />
+        ) : !isProfileView && activeItem.id === 'teams' ? (
+          <MyTeamPage
+            role={activeRole}
+            user={currentUser}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            attendanceRecords={sharedAttendanceRecords}
+            onTasksChange={setSharedTasks}
+            onOpenTeamTask={(taskId) => navigateTo('tasks', { openTaskId: taskId })}
+            onLogActivity={appendDemoActivity}
+          />
+        ) : !isProfileView && activeItem.id === 'reviews-reports' ? (
+          <TeamTaskReviewsPage
+            user={currentUser}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            clients={sharedClients}
+            openReviewTaskIdSignal={openReviewTaskIdSignal}
+            onConsumeReviewTaskIdSignal={() => setOpenReviewTaskIdSignal(null)}
+            onTasksChange={setSharedTasks}
+            onLogActivity={appendDemoActivity}
+            onEmitNotifications={handleEmitReviewNotifications}
+          />
+        ) : !isProfileView && activeItem.id === 'attendance' ? (
+          <AttendanceLeavePage
+            role={activeRole}
+            employees={sharedEmployees}
+            teams={sharedTeams}
+            attendanceRecords={sharedAttendanceRecords}
+            leaveRequests={sharedLeaveRequests}
+            currentUser={currentUser}
+            onAttendanceRecordsChange={setSharedAttendanceRecords}
+            onLeaveRequestsChange={setSharedLeaveRequests}
+          />
+        ) : !isProfileView && activeItem.id === 'daily-reports' ? (
+          <TeamDailyReportsPage
+            user={currentUser}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            attendanceRecords={sharedAttendanceRecords}
+            reportReviewsMap={sharedDailyReportReviews}
+            onSaveReportReview={(reportId, note) =>
+              setSharedDailyReportReviews((prev) => ({
+                ...prev,
+                [reportId]: { reviewed: true, note },
+              }))
+            }
+            onLogActivity={appendDemoActivity}
+          />
+        ) : !isProfileView && activeItem.id === 'meetings' ? (
+          <MeetingsPage
+            role={activeRole}
+            meetings={sharedMeetings}
+            employees={sharedEmployees}
+            teams={sharedTeams}
+            clients={sharedClients}
+            tasks={sharedTasks}
+            currentUser={currentUser}
+            onMeetingsChange={setSharedMeetings}
+            onLogActivity={appendDemoActivity}
+            openMeetingIdSignal={openMeetingIdSignal}
+            onConsumeMeetingIdSignal={() => setOpenMeetingIdSignal(null)}
+          />
+        ) : !isProfileView && activeItem.id === 'content-calendar' ? (
+          <ContentCalendarPage
+            role={activeRole}
+            items={sharedContentItems}
+            clients={sharedClients}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            currentUser={currentUser}
+            onItemsChange={setSharedContentItems}
+            onLogActivity={appendDemoActivity}
+          />
+        ) : !isProfileView && activeItem.id === 'clients' ? (
+          <TeamProjectsClientsPage
+            user={currentUser}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            clients={sharedClients}
+            meetings={sharedMeetings}
+            onOpenTeamTask={(taskId) => navigateTo('tasks', { openTaskId: taskId })}
+            onLogActivity={appendDemoActivity}
+          />
+        ) : !isProfileView && activeItem.id === 'growth-analytics' ? (
+          <TeamAnalyticsPage
+            user={currentUser}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            clients={sharedClients}
+            attendanceRecords={sharedAttendanceRecords}
+            clientMetrics={sharedClientMetrics}
+            onOpenTeamTask={(taskId) => navigateTo('tasks', { openTaskId: taskId })}
+            onLogActivity={appendDemoActivity}
+          />
+        ) : isProfileView || isSettingsView ? (
+          <SettingsPage
+            key={`${activeRole}-${isProfileView ? 'profile-view' : `settings-${settingsInitialSection}`}`}
+            role={activeRole}
+            initialSection={isProfileView ? 'profile' : settingsInitialSection}
+            user={currentUser}
+            organization={organizationSettings}
+            notifications={notifications}
+            notificationPreferences={notificationPrefs}
+            generalPreferences={generalPrefs}
+            onSaveProfile={(nextFields) => {
+              const mergedUser = { ...currentUser, ...nextFields };
+              setUsersByRole((prev) => ({
+                ...prev,
+                [activeRole]: mergedUser,
+              }));
+              if (mergedUser.linkedEmployeeId) {
+                handleEmployeesSync((prev) =>
+                  prev.map((emp) =>
+                    emp.id === mergedUser.linkedEmployeeId
+                      ? {
+                          ...emp,
+                          fullName: mergedUser.name,
+                          initials: mergedUser.initials,
+                          email: mergedUser.email,
+                          contactNumber: mergedUser.phone,
+                          avatarUrl: mergedUser.avatarUrl,
+                        }
+                      : emp,
+                  ),
+                );
+              }
+              appendDemoActivity({
+                module: 'Settings & Authorization',
+                moduleRouteId: 'settings',
+                activityType: 'Account & Role',
+                actionDescription: `Updated profile information for ${mergedUser.name}.`,
+                relatedEntityId: mergedUser.id,
+                outcome: 'Success',
+              });
+            }}
+            onToggleNotificationPreference={(prefId, channel) => {
+              setNotificationPrefsByRole((prev) => ({
+                ...prev,
+                [activeRole]: (prev[activeRole] || []).map((pref) =>
+                  pref.id === prefId && !pref.mandatory && channel
+                    ? { ...pref, [channel]: !pref[channel] }
+                    : pref,
+                ),
+              }));
+            }}
+            onMarkAllRead={handleMarkAllRead}
+            onSelectNotification={handleSelectNotification}
+            onSaveGeneralPreferences={(nextPrefs) => {
+              setGeneralPrefsByRole((prev) => ({
+                ...prev,
+                [activeRole]: nextPrefs,
+              }));
+              appendDemoActivity({
+                module: 'Settings & Authorization',
+                moduleRouteId: 'settings',
+                activityType: 'Account & Role',
+                actionDescription: 'Updated general date, time, and timezone display preferences.',
+                relatedEntityId: 'PREF-UI-01',
+                outcome: 'Success',
+              });
+            }}
+            onLogout={handleLogout}
+          />
+        ) : !isProfileView && activeItem.id === 'meetings' ? (
+          <MeetingsPage
+            role={activeRole}
+            meetings={sharedMeetings}
+            employees={sharedEmployees}
+            teams={sharedTeams}
+            clients={sharedClients}
+            tasks={sharedTasks}
+            currentUser={currentUser}
+            onMeetingsChange={setSharedMeetings}
+            onLogActivity={appendDemoActivity}
+            openMeetingIdSignal={openMeetingIdSignal}
+            onConsumeMeetingIdSignal={() => setOpenMeetingIdSignal(null)}
+          />
+        ) : !isProfileView && activeItem.id === 'content-calendar' ? (
+          <ContentCalendarPage
+            role={activeRole}
+            items={sharedContentItems}
+            clients={sharedClients}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+            tasks={sharedTasks}
+            currentUser={currentUser}
+            onItemsChange={setSharedContentItems}
+            onLogActivity={appendDemoActivity}
+          />
+        ) : !isProfileView && activeItem.id === 'teams' ? (
+          <EmployeeMyTeamPage
+            user={currentUser}
+            teams={sharedTeams}
+            employees={sharedEmployees}
+          />
+        ) : isProfileView || isSettingsView ? (
+          <SettingsPage
+            key={`${activeRole}-${isProfileView ? 'profile-view' : `settings-${settingsInitialSection}`}`}
+            role={activeRole}
+            initialSection={isProfileView ? 'profile' : settingsInitialSection}
+            user={currentUser}
+            organization={organizationSettings}
+            notifications={notifications}
+            notificationPreferences={notificationPrefs}
+            generalPreferences={generalPrefs}
+            onSaveProfile={(nextFields) => {
+              const mergedUser = { ...currentUser, ...nextFields };
+              setUsersByRole((prev) => ({
+                ...prev,
+                [activeRole]: mergedUser,
+              }));
+              if (mergedUser.linkedEmployeeId) {
+                handleEmployeesSync((prev) =>
+                  prev.map((emp) =>
+                    emp.id === mergedUser.linkedEmployeeId
+                      ? {
+                          ...emp,
+                          fullName: mergedUser.name,
+                          initials: mergedUser.initials,
+                          email: mergedUser.email,
+                          contactNumber: mergedUser.phone,
+                          avatarUrl: mergedUser.avatarUrl,
+                        }
+                      : emp,
+                  ),
+                );
+              }
+              appendDemoActivity({
+                module: 'Settings & Authorization',
+                moduleRouteId: 'settings',
+                activityType: 'Account & Role',
+                actionDescription: `Updated profile information for ${mergedUser.name}.`,
+                relatedEntityId: mergedUser.id,
+                outcome: 'Success',
+              });
+            }}
+            onToggleNotificationPreference={(prefId, channel) => {
+              setNotificationPrefsByRole((prev) => ({
+                ...prev,
+                [activeRole]: (prev[activeRole] || []).map((pref) =>
+                  pref.id === prefId && !pref.mandatory && channel
+                    ? { ...pref, [channel]: !pref[channel] }
+                    : pref,
+                ),
+              }));
+            }}
+            onMarkAllRead={handleMarkAllRead}
+            onSelectNotification={handleSelectNotification}
+            onSaveGeneralPreferences={(nextPrefs) => {
+              setGeneralPrefsByRole((prev) => ({
+                ...prev,
+                [activeRole]: nextPrefs,
+              }));
+              appendDemoActivity({
+                module: 'Settings & Authorization',
+                moduleRouteId: 'settings',
+                activityType: 'Account & Role',
+                actionDescription: 'Updated general date, time, and timezone display preferences.',
+                relatedEntityId: 'PREF-UI-01',
+                outcome: 'Success',
+              });
+            }}
+            onLogout={handleLogout}
+          />
+        ) : (
+          <ModulePlaceholder
+            portalLabel={portalLabel}
+            activeItem={activeItem}
+            isProfileView={isProfileView}
+            portalPath={buildPortalPath(activeRole, activeItemId, navItems)}
+            user={currentUser}
+            searchQuery={searchQuery}
+            matchingModules={matchingModules}
+            onSelectItem={navigateTo}
+            onClearSearch={() => setSearchQuery('')}
+            logoutNotice={false}
+            onDismissLogoutNotice={() => setLogoutNotice(false)}
+          />
+        )
+      ) : !isProfileView && activeItem.id === 'dashboard' ? (
+        <SuperAdminDashboard
+          user={currentUser}
+          meetings={sharedMeetings}
+          employees={sharedEmployees}
+          teams={sharedTeams}
+          tasks={sharedTasks}
+          clients={sharedClients}
+          onboardingRequests={sharedOnboardingRequests}
+          activityLogs={sharedActivityLogs}
+          attendanceRecords={sharedAttendanceRecords}
+          searchQuery={searchQuery}
+          onClearSearch={() => setSearchQuery('')}
+          onNavigate={navigateTo}
+        />
+      ) : !isProfileView && activeItem.id === 'tasks' ? (
+        <TaskManagementPage
+          role={activeRole}
+          tasks={sharedTasks}
+          clients={sharedClients}
+          employees={sharedEmployees}
+          currentUser={currentUser}
+          onTasksChange={setSharedTasks}
+          openCreateSignal={openTaskCreateSignal}
+          onConsumeCreateSignal={() => setOpenTaskCreateSignal(false)}
+          openTaskIdSignal={openTaskIdSignal}
+          onConsumeTaskIdSignal={() => setOpenTaskIdSignal(null)}
+        />
+      ) : !isProfileView && activeItem.id === 'employees' ? (
+        <EmployeeManagementPage
+          role={activeRole}
+          employees={sharedEmployees}
+          onEmployeesChange={handleEmployeesSync}
+          teams={sharedTeams}
+          sharedTasks={sharedTasks}
+        />
+      ) : !isProfileView && activeItem.id === 'teams' ? (
+        <TeamManagementPage
+          role={activeRole}
+          teams={sharedTeams}
+          employees={sharedEmployees}
+          tasks={sharedTasks}
+          onTeamsChange={setSharedTeams}
+          onEmployeesChange={handleEmployeesSync}
+          onTasksChange={setSharedTasks}
+          onOpenTaskDetails={(taskId) => navigateTo('tasks', { openTaskId: taskId })}
+        />
+      ) : !isProfileView && activeItem.id === 'clients' ? (
+        <ClientManagementPage
+          key={clientInitialTab}
+          role={activeRole}
+          clients={sharedClients}
+          onboardingRequests={sharedOnboardingRequests}
+          teams={sharedTeams}
+          employees={sharedEmployees}
+          tasks={sharedTasks}
+          invoices={sharedInvoices}
+          initialTab={clientInitialTab}
+          onClientsChange={handleClientsSync}
+          onOnboardingChange={setSharedOnboardingRequests}
+          onOpenTaskDetails={(taskId) => navigateTo('tasks', { openTaskId: taskId })}
+        />
+      ) : !isProfileView && activeItem.id === 'sales-pipeline' ? (
+        <SalesPipelinePage
+          leads={sharedLeads}
+          employees={sharedEmployees}
+          clients={sharedClients}
+          onboardingRequests={sharedOnboardingRequests}
+          onLeadsChange={setSharedLeads}
+          onQueueOnboardingRequest={(lead) => {
+            const nextNum =
+              sharedOnboardingRequests.reduce((max, r) => {
+                const parsed = Number(String(r.id).replace('ONB-', ''));
+                return Number.isFinite(parsed) ? Math.max(max, parsed) : max;
+              }, 303) + 1;
+            setSharedOnboardingRequests((prev) => [
+              {
+                id: `ONB-${nextNum}`,
+                companyName: lead.companyName,
+                contactPerson: lead.contactPerson,
+                email: lead.email,
+                phone: lead.phone,
+                industry: lead.industry || 'Retail & E-Commerce',
+                requestedServices: lead.services,
+                website: lead.website || '',
+                submittedDate: '2026-12-18',
+                approvalStatus: 'Pending',
+                source: `Sales Pipeline · Converted Lead ${lead.id}`,
+                notes: lead.notes || 'Converted from Sales Pipeline; pending Admin approval.',
+                rejectionReason: '',
+              },
+              ...prev,
+            ]);
+            appendDemoActivity({
+              module: 'Sales Pipeline',
+              moduleRouteId: 'sales-pipeline',
+              activityType: 'Approval & Decision',
+              actionDescription: `Converted lead ${lead.companyName} (${lead.id}) and queued Onboarding Request ONB-${nextNum}.`,
+              relatedEntityId: `ONB-${nextNum}`,
+              outcome: 'Success',
+              previousValues: { stage: lead.stage },
+              updatedValues: { stage: 'Converted', onboardingStatus: 'Pending Approval' },
+            });
+          }}
+          onNavigateClientOnboarding={() =>
+            navigateTo('clients', { initialTab: 'onboarding' })
+          }
+        />
+      ) : !isProfileView && activeItem.id === 'meetings' ? (
+        <MeetingsPage
+          meetings={sharedMeetings}
+          employees={sharedEmployees}
+          teams={sharedTeams}
+          clients={sharedClients}
+          currentUser={currentUser}
+          onMeetingsChange={setSharedMeetings}
+          openMeetingIdSignal={openMeetingIdSignal}
+          onConsumeMeetingIdSignal={() => setOpenMeetingIdSignal(null)}
+        />
+      ) : !isProfileView && activeItem.id === 'content-calendar' ? (
+        <ContentCalendarPage
+          role={activeRole}
+          items={sharedContentItems}
+          clients={sharedClients}
+          teams={sharedTeams}
+          employees={sharedEmployees}
+          tasks={sharedTasks}
+          currentUser={currentUser}
+          onItemsChange={setSharedContentItems}
+        />
+      ) : !isProfileView && activeItem.id === 'attendance' ? (
+        <AttendanceLeavePage
+          employees={sharedEmployees}
+          teams={sharedTeams}
+          attendanceRecords={sharedAttendanceRecords}
+          leaveRequests={sharedLeaveRequests}
+          currentUser={currentUser}
+          onAttendanceRecordsChange={setSharedAttendanceRecords}
+          onLeaveRequestsChange={setSharedLeaveRequests}
+        />
+      ) : !isProfileView && activeItem.id === 'reviews-reports' ? (
+        <ReviewsReportsPage
+          role={activeRole}
+          tasks={sharedTasks}
+          employees={sharedEmployees}
+          teams={sharedTeams}
+          clients={sharedClients}
+          attendanceRecords={sharedAttendanceRecords}
+          currentUser={currentUser}
+          onTasksChange={setSharedTasks}
+        />
+      ) : !isProfileView && activeItem.id === 'invoices-finance' ? (
+        <InvoicesFinancePage
+          invoices={sharedInvoices}
+          clients={sharedClients}
+          currentUser={currentUser}
+          onInvoicesChange={setSharedInvoices}
+        />
+      ) : !isProfileView && activeItem.id === 'growth-analytics' ? (
+        <GrowthAnalyticsPage
+          role={activeRole}
+          invoices={sharedInvoices}
+          clients={sharedClients}
+          leads={sharedLeads}
+          tasks={sharedTasks}
+          clientMetrics={sharedClientMetrics}
+          currentUser={currentUser}
+          onClientMetricsChange={setSharedClientMetrics}
+        />
+      ) : !isProfileView && activeItem.id === 'activity-logs' ? (
+        <ActivityLogsPage
+          role={activeRole}
+          logs={sharedActivityLogs}
+          onNavigateModule={(routeId) => navigateTo(routeId)}
+        />
+      ) : isProfileView || activeItem.id === 'settings' ? (
+        <SettingsPage
+          key={`${activeRole}-${isProfileView ? 'profile-view' : `settings-${settingsInitialSection}`}`}
+          role={activeRole}
+          initialSection={isProfileView ? 'profile' : settingsInitialSection}
+          user={currentUser}
+          organization={organizationSettings}
+          notifications={notifications}
+          notificationPreferences={notificationPrefs}
+          generalPreferences={generalPrefs}
+          userAccounts={sharedUserAccounts}
+          employees={sharedEmployees}
+          teams={sharedTeams}
+          clients={sharedClients}
+          pendingOnboardingCount={
+            sharedOnboardingRequests.filter((r) => r.approvalStatus === 'Pending').length
+          }
+          onCreateUserAccount={handleCreateUserAccount}
+          onUserAccountAction={handleUserAccountAction}
+          onSaveProfile={(nextFields) => {
+            const mergedUser = { ...currentUser, ...nextFields };
+            setUsersByRole((prev) => ({
+              ...prev,
+              [activeRole]: mergedUser,
+            }));
+            if (mergedUser.linkedEmployeeId) {
+              handleEmployeesSync((prev) =>
+                prev.map((emp) =>
+                  emp.id === mergedUser.linkedEmployeeId
+                    ? {
+                        ...emp,
+                        fullName: mergedUser.name,
+                        initials: mergedUser.initials,
+                        email: mergedUser.email,
+                        contactNumber: mergedUser.phone,
+                        avatarUrl: mergedUser.avatarUrl,
+                      }
+                    : emp,
+                ),
+              );
+            }
+            appendDemoActivity({
+              module: 'Settings & Authorization',
+              moduleRouteId: 'settings',
+              activityType: 'Account & Role',
+              actionDescription: `Updated profile information for ${mergedUser.name}.`,
+              relatedEntityId: mergedUser.id,
+              outcome: 'Success',
+            });
+          }}
+          onSaveOrganization={(nextOrg) => {
+            setOrganizationSettings(nextOrg);
+            appendDemoActivity({
+              module: 'Settings & Authorization',
+              moduleRouteId: 'settings',
+              activityType: 'Account & Role',
+              actionDescription: `Updated organization settings for ${nextOrg.organizationName}.`,
+              relatedEntityId: 'ORG-BIZTASK',
+              outcome: 'Success',
+            });
+          }}
+          onToggleNotificationPreference={(prefId, channel) => {
+            setNotificationPrefsByRole((prev) => ({
+              ...prev,
+              [activeRole]: (prev[activeRole] || []).map((pref) =>
+                pref.id === prefId && !pref.mandatory && channel
+                  ? { ...pref, [channel]: !pref[channel] }
+                  : pref,
+              ),
+            }));
+          }}
+          onMarkAllRead={handleMarkAllRead}
+          onSelectNotification={handleSelectNotification}
+          onSaveGeneralPreferences={(nextPrefs) => {
+            setGeneralPrefsByRole((prev) => ({
+              ...prev,
+              [activeRole]: nextPrefs,
+            }));
+            appendDemoActivity({
+              module: 'Settings & Authorization',
+              moduleRouteId: 'settings',
+              activityType: 'Account & Role',
+              actionDescription: 'Updated general date, time, and timezone display preferences.',
+              relatedEntityId: 'PREF-UI-01',
+              outcome: 'Success',
+            });
+          }}
+          onLogout={handleLogout}
+        />
+      ) : (
+        <ModulePlaceholder
+          portalLabel={portalLabel}
+          activeItem={activeItem}
+          isProfileView={isProfileView}
+          portalPath={buildPortalPath(activeRole, activeItemId, navItems)}
+          user={currentUser}
+          searchQuery={searchQuery}
+          matchingModules={matchingModules}
+          onSelectItem={navigateTo}
+          onClearSearch={() => setSearchQuery('')}
+          logoutNotice={false}
+          onDismissLogoutNotice={() => setLogoutNotice(false)}
+        />
+      )}
+    </DashboardLayout>
+  );
+}

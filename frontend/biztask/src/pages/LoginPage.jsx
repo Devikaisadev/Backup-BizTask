@@ -1,0 +1,583 @@
+import { useState } from 'react';
+import {
+  MOCK_ADMIN_USER,
+  MOCK_CLIENT_USER,
+  MOCK_EMPLOYEE_USER,
+  MOCK_SUPER_ADMIN_USER,
+  MOCK_TEAM_LEAD_USER,
+} from '../config/mockSession';
+import { PORTAL_ROLES } from '../config/navigation';
+import { ACCOUNT_ROLE_TO_PORTAL_KEY } from '../data/userAccessData';
+import '../styles/login.css';
+
+// Development-only mock test passcode; tree-shaken out when import.meta.env.DEV is false.
+const DEV_TEST_PASSCODE = import.meta.env.DEV ? 'BizTask@Dev' : '';
+
+const DEV_PORTAL_PREVIEWS = [
+  { role: PORTAL_ROLES.SUPER_ADMIN, label: 'Super Admin', user: MOCK_SUPER_ADMIN_USER },
+  { role: PORTAL_ROLES.ADMIN, label: 'Admin', user: MOCK_ADMIN_USER },
+  { role: PORTAL_ROLES.TEAM_LEAD, label: 'Team Lead', user: MOCK_TEAM_LEAD_USER },
+  { role: PORTAL_ROLES.EMPLOYEE, label: 'Employee', user: MOCK_EMPLOYEE_USER },
+  { role: PORTAL_ROLES.CLIENT, label: 'Client', user: MOCK_CLIENT_USER },
+];
+
+const POINTS = [
+  'Tasks, projects and teams in one workspace',
+  'Daily reports, meetings and attendance',
+  'Clients, invoices and finance tracking',
+  'A dedicated portal for every role',
+];
+
+const CARDS = [
+  ['Design onboarding flow', 'High', '#E5D9E9', 0, 70],
+  ['API integration', 'Review', '#CBD9E6', 0, 85],
+  ['Monthly report deck', 'Medium', '#F5D66F', 0, 30],
+  ['Fix login bug', 'Low', '#E7DDC5', 1, 100],
+  ['Client feedback summary', 'Medium', '#CBD9E6', 0, 20],
+  ['Sprint planning', 'High', '#F5D66F', 1, 100],
+  ['Update attendance module', 'Review', '#E5D9E9', 0, 60],
+  ['Invoice export', 'Low', '#E7DDC5', 0, 45],
+  ['Team standup notes', 'Medium', '#CBD9E6', 1, 100],
+];
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function EyeIcon({ open }) {
+  return open ? (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+      <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+      <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+      <line x1="2" y1="2" x2="22" y2="22" />
+    </svg>
+  ) : (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+export default function LoginPage({
+  isDevMode = false,
+  userAccounts = [],
+  onBackHome,
+  onDevLogin,
+  onBackendLogin,
+  onBackendForgotPassword,
+  onBackendFirstLoginPasswordChange,
+}) {
+  const [mode, setMode] = useState('login'); // 'login' | 'forgot' | 'first-login'
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  // Forgot password state
+  const [recoveryEmail, setRecoveryEmail] = useState('');
+  const [recoveryStatus, setRecoveryStatus] = useState(null);
+
+  // First-login mandatory password change state
+  const [pendingSession, setPendingSession] = useState(null);
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [showConfirmPw, setShowConfirmPw] = useState(false);
+
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const resetMessages = () => {
+    setError('');
+    setRecoveryStatus(null);
+  };
+
+  const handleSignIn = async (e) => {
+    e.preventDefault();
+    resetMessages();
+
+    const trimmedEmail = email.trim();
+    if (!EMAIL_RE.test(trimmedEmail)) {
+      setError('Enter a valid email address.');
+      return;
+    }
+    if (!password) {
+      setError('Enter your password.');
+      return;
+    }
+
+    if (typeof onBackendLogin === 'function') {
+      try {
+        setSubmitting(true);
+        const session = await onBackendLogin({ email: trimmedEmail, password });
+        if (session?.mustChangePassword) {
+          setPendingSession(session);
+          setMode('first-login');
+        }
+      } catch (err) {
+        setError(err?.message || 'Unable to sign in. Please verify your credentials.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (isDevMode && import.meta.env.DEV) {
+      const matchedPreview = DEV_PORTAL_PREVIEWS.find(
+        (item) => item.user.email.toLowerCase() === trimmedEmail.toLowerCase(),
+      );
+      const matchedAccount = userAccounts.find(
+        (acc) => acc.email?.toLowerCase() === trimmedEmail.toLowerCase(),
+      );
+
+      if (!matchedPreview && !matchedAccount) {
+        setError('Invalid email or password.');
+        return;
+      }
+
+      if (password !== DEV_TEST_PASSCODE) {
+        setError('Invalid email or password.');
+        return;
+      }
+
+      if (matchedAccount?.accountStatus === 'Inactive') {
+        setError('This account is inactive. Please contact an administrator.');
+        return;
+      }
+
+      const resolvedRole =
+        matchedPreview?.role ||
+        ACCOUNT_ROLE_TO_PORTAL_KEY[matchedAccount?.role] ||
+        PORTAL_ROLES.EMPLOYEE;
+      const resolvedEmail = matchedPreview?.user.email || matchedAccount?.email;
+      const resolvedName = matchedPreview?.user.name || matchedAccount?.fullName;
+
+      if (matchedAccount?.accountStatus === 'Password Change Required') {
+        setPendingSession({
+          role: resolvedRole,
+          email: resolvedEmail,
+          name: resolvedName,
+          mustChangePassword: true,
+        });
+        setMode('first-login');
+        return;
+      }
+
+      onDevLogin?.({
+        role: resolvedRole,
+        email: resolvedEmail,
+        name: resolvedName,
+      });
+      return;
+    }
+
+    setError('Authentication requires backend API integration (POST /api/auth/login).');
+  };
+
+  const handleForgotSubmit = async (e) => {
+    e.preventDefault();
+    resetMessages();
+
+    const trimmed = recoveryEmail.trim();
+    if (!EMAIL_RE.test(trimmed)) {
+      setError('Enter a valid registered email address.');
+      return;
+    }
+
+    if (typeof onBackendForgotPassword === 'function') {
+      try {
+        setSubmitting(true);
+        const result = await onBackendForgotPassword({ email: trimmed });
+        setRecoveryStatus({
+          tone: 'success',
+          message:
+            result?.message ||
+            'If an account exists for this email, recovery instructions have been queued by the server.',
+        });
+      } catch (err) {
+        setError(err?.message || 'Unable to process recovery request.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    setRecoveryStatus({
+      tone: 'info',
+      message:
+        'Password recovery requires backend email delivery integration (POST /api/auth/forgot-password). No reset email has been sent.',
+    });
+  };
+
+  const handleFirstLoginSubmit = async (e) => {
+    e.preventDefault();
+    resetMessages();
+
+    if (!currentPw) {
+      setError('Enter your current temporary password.');
+      return;
+    }
+    if (newPw.length < 8 || !/[A-Z]/.test(newPw) || !/[a-z]/.test(newPw) || !/\d/.test(newPw)) {
+      setError('New password must be at least 8 characters and include uppercase, lowercase, and a number.');
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setError('New password and confirmation do not match.');
+      return;
+    }
+    if (currentPw === newPw) {
+      setError('New password must be different from your temporary password.');
+      return;
+    }
+
+    if (typeof onBackendFirstLoginPasswordChange === 'function') {
+      try {
+        setSubmitting(true);
+        await onBackendFirstLoginPasswordChange({
+          currentPassword: currentPw,
+          newPassword: newPw,
+          session: pendingSession,
+        });
+      } catch (err) {
+        setError(err?.message || 'Unable to update password.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    setError(
+      'First-login password change must be confirmed by the backend (POST /api/auth/change-password) before portal redirection.',
+    );
+  };
+
+  return (
+    <div className="login-root">
+      <div className="split">
+        <section className="split-l">
+          <div className="top-bar">
+            <a
+              href="/"
+              onClick={(e) => {
+                e.preventDefault();
+                onBackHome?.();
+              }}
+              aria-label="Back to BizTask home"
+              className="brand-link"
+            >
+              <img className="split-logo" src="/biztask-logo.png" alt="BizTask" />
+            </a>
+
+            <a
+              href="/"
+              onClick={(e) => {
+                e.preventDefault();
+                onBackHome?.();
+              }}
+              className="back-link"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M19 12H5M12 19l-7-7 7-7" />
+              </svg>
+              <span>Back to Home</span>
+            </a>
+          </div>
+
+          {mode === 'login' && (
+            <form className="split-form" onSubmit={handleSignIn} noValidate>
+              <p className="eyebrow">BizTask Workspace</p>
+              <h1>Sign in to BizTask</h1>
+              <p className="sub">
+                Enter your organization credentials. You will be routed to your assigned portal.
+              </p>
+
+              <div className="fl">
+                <label htmlFor="login-email">Email address</label>
+                <input
+                  id="login-email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="name@company.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  aria-invalid={Boolean(error)}
+                />
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="2" y="4" width="20" height="16" rx="2" />
+                  <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                </svg>
+              </div>
+
+              <div className="fl">
+                <label htmlFor="login-password">Password</label>
+                <input
+                  id="login-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  aria-invalid={Boolean(error)}
+                />
+                <button
+                  type="button"
+                  className="eye"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                >
+                  <EyeIcon open={showPassword} />
+                </button>
+              </div>
+
+              <div className="form-row-end">
+                <button
+                  type="button"
+                  className="text-link"
+                  onClick={() => {
+                    resetMessages();
+                    setRecoveryEmail(email);
+                    setMode('forgot');
+                  }}
+                >
+                  Forgot Password?
+                </button>
+              </div>
+
+              {error && (
+                <p className="err" role="alert">
+                  {error}
+                </p>
+              )}
+
+              <button type="submit" className="btn big" disabled={submitting}>
+                {submitting ? 'Signing in...' : 'Sign In'}
+              </button>
+
+              {isDevMode && (
+                <div className="dev-box" aria-label="Development-only mock login">
+                  <div className="dev-box-head">
+                    <span>Development Only</span>
+                    <small>Mock portal preview (disabled in production)</small>
+                  </div>
+                  <div className="dev-pills">
+                    {DEV_PORTAL_PREVIEWS.map((item) => (
+                      <button
+                        key={item.role}
+                        type="button"
+                        className="dev-pill"
+                        onClick={() =>
+                          onDevLogin?.({
+                            role: item.role,
+                            email: item.user.email,
+                            name: item.user.name,
+                          })
+                        }
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </form>
+          )}
+
+          {mode === 'forgot' && (
+            <form className="split-form" onSubmit={handleForgotSubmit} noValidate>
+              <p className="eyebrow">Account Recovery</p>
+              <h1>Reset your password</h1>
+              <p className="sub">
+                Enter your registered BizTask email address to request a password reset.
+              </p>
+
+              <div className="fl">
+                <label htmlFor="recovery-email">Registered email address</label>
+                <input
+                  id="recovery-email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="name@company.com"
+                  value={recoveryEmail}
+                  onChange={(e) => setRecoveryEmail(e.target.value)}
+                  aria-invalid={Boolean(error)}
+                />
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="2" y="4" width="20" height="16" rx="2" />
+                  <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                </svg>
+              </div>
+
+              {error && (
+                <p className="err" role="alert">
+                  {error}
+                </p>
+              )}
+
+              {recoveryStatus && (
+                <p
+                  className={recoveryStatus.tone === 'success' ? 'status-ok' : 'status-info'}
+                  role="status"
+                >
+                  {recoveryStatus.message}
+                </p>
+              )}
+
+              <button type="submit" className="btn big" disabled={submitting}>
+                {submitting ? 'Submitting...' : 'Request Password Reset'}
+              </button>
+
+              <div className="form-row-center">
+                <button
+                  type="button"
+                  className="text-link"
+                  onClick={() => {
+                    resetMessages();
+                    setMode('login');
+                  }}
+                >
+                  Back to Sign In
+                </button>
+              </div>
+            </form>
+          )}
+
+          {mode === 'first-login' && (
+            <form className="split-form" onSubmit={handleFirstLoginSubmit} noValidate>
+              <p className="eyebrow">First-Login Security</p>
+              <h1>Set your new password</h1>
+              <p className="sub">
+                Temporary credentials must be updated before accessing your BizTask portal.
+              </p>
+
+              <div className="fl">
+                <label htmlFor="current-temp-pw">Current temporary password</label>
+                <input
+                  id="current-temp-pw"
+                  type={showCurrentPw ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  placeholder="Enter temporary password"
+                  value={currentPw}
+                  onChange={(e) => setCurrentPw(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="eye"
+                  aria-label={showCurrentPw ? 'Hide current password' : 'Show current password'}
+                  onClick={() => setShowCurrentPw((p) => !p)}
+                >
+                  <EyeIcon open={showCurrentPw} />
+                </button>
+              </div>
+
+              <div className="fl">
+                <label htmlFor="new-pw">New password</label>
+                <input
+                  id="new-pw"
+                  type={showNewPw ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  placeholder="Minimum 8 characters"
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="eye"
+                  aria-label={showNewPw ? 'Hide new password' : 'Show new password'}
+                  onClick={() => setShowNewPw((p) => !p)}
+                >
+                  <EyeIcon open={showNewPw} />
+                </button>
+              </div>
+
+              <div className="fl">
+                <label htmlFor="confirm-new-pw">Confirm new password</label>
+                <input
+                  id="confirm-new-pw"
+                  type={showConfirmPw ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  placeholder="Re-enter new password"
+                  value={confirmPw}
+                  onChange={(e) => setConfirmPw(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="eye"
+                  aria-label={showConfirmPw ? 'Hide confirm password' : 'Show confirm password'}
+                  onClick={() => setShowConfirmPw((p) => !p)}
+                >
+                  <EyeIcon open={showConfirmPw} />
+                </button>
+              </div>
+
+              {error && (
+                <p className="err" role="alert">
+                  {error}
+                </p>
+              )}
+
+              <button type="submit" className="btn big" disabled={submitting}>
+                {submitting ? 'Updating...' : 'Update Password & Continue'}
+              </button>
+
+              <div className="form-row-center">
+                <button
+                  type="button"
+                  className="text-link"
+                  onClick={() => {
+                    resetMessages();
+                    setMode('login');
+                  }}
+                >
+                  Back to Sign In
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+
+        <section className="split-r" aria-hidden="true">
+          <div className="taskbg">
+            {CARDS.map((card, idx) => (
+              <div key={idx} className="tc" style={{ borderLeftColor: card[2] }}>
+                <div className="tc-t">
+                  <span className={card[3] ? 'ck on' : 'ck'} />
+                  <b>{card[0]}</b>
+                </div>
+                <div className="tc-m">
+                  <em style={{ background: card[2] }}>{card[1]}</em>
+                  <u />
+                </div>
+                <div className="tc-p">
+                  <s style={{ width: `${card[4]}%`, background: card[2] }} />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="def">
+            <div className="logocard">
+              <img src="/biztask-logo.png" alt="BizTask" />
+            </div>
+            <h2>Your business, organised.</h2>
+            <p>
+              BizTask is a centralized business management and team collaboration platform for
+              employees, projects, tasks, meetings, reports, clients and finance.
+            </p>
+            <ul>
+              {POINTS.map((text) => (
+                <li key={text}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="10" />
+                    <path d="m9 12 2 2 4-4" />
+                  </svg>
+                  {text}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

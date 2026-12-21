@@ -1,0 +1,31 @@
+// use prisma-8
+
+capabilities {
+  +postgres18
+  +postgresDriver
+}
+
+enum UserRole {
+  @@type("pg/text@1")
+  super_admin
+  admin
+  team_lead
+  employee
+  client
+}
+
+model User {
+  id                    Uuid      @id @onCreate(uuid())
+  fullName              String
+  email                 String    @unique
+  contactNumber         String?
+  passwordHash          String
+  role                  UserRole
+  accountStatus         String    @default("Active")
+  mustChangePassword    Boolean   @default(false)
+  isInitialSuperAdmin   Boolean   @default(false)
+  lastLoginAt           DateTime?
+  createdAt             DateTime  @default(now())
+
+  @@map("users")
+}

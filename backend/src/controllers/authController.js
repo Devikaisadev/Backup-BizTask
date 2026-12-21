@@ -1,0 +1,175 @@
+
+import pg from 'pg';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import 'dotenv/config';
+
+const client = new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+});
+
+export const login = async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    if (!email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: 'Email and password are required.',
+      });
+    }
+
+
+
+    const result = await client.query(
+      `SELECT id, "fullName", email, "passwordHash",
+              role, "accountStatus", "mustChangePassword"
+       FROM users
+       WHERE LOWER(email) = LOWER($1)
+       LIMIT 1`,
+      [email.trim()]
+    );
+
+    const user = result.rows[0];
+
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid email or password.',
+      });
+    }
+
+    if (user.role !== 'super_admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied.',
+      });
+    }
+
+    if (user.accountStatus !== 'Active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Your account is inactive.',
+      });
+    }
+
+    const isPasswordValid = await bcrypt.compare(
+      password,
+      user.passwordHash
+    );
+
+    if (!isPasswordValid) {
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid email or password.',
+      });
+    }
+
+    const token = jwt.sign(
+      {
+        id: user.id,
+        role: user.role,
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: process.env.JWT_EXPIRES_IN || '1d' }
+    );
+
+    await client.query(
+      `UPDATE users SET "lastLoginAt" = NOW() WHERE id = $1`,
+      [user.id]
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: 'Super Admin login successful.',
+      token,
+      user: {
+        id: user.id,
+        fullName: user.fullName,
+        email: user.email,
+        role: user.role,
+        mustChangePassword: user.mustChangePassword,
+      },
+    });
+
+  } catch (error) {
+    console.error('Login error:', error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error.',
+    });
+  }
+};
+
+    export const changePassword = async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    const userId = req.user.id;
+
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({
+        success: false,
+        message: 'Both passwords are required.',
+      });
+    }
+
+    if (newPassword.length < 12) {
+      return res.status(400).json({
+        success: false,
+        message: 'New password must be at least 12 characters.',
+      });
+    }
+
+    const result = await client.query(
+      `SELECT id, "passwordHash"
+       FROM users
+       WHERE id = $1`,
+      [userId]
+    );
+
+    const user = result.rows[0];
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found.',
+      });
+    }
+
+    const isValid = await bcrypt.compare(
+      currentPassword,
+      user.passwordHash
+    );
+
+    if (!isValid) {
+      return res.status(401).json({
+        success: false,
+        message: 'Current password is incorrect.',
+      });
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+
+    await client.query(
+      `UPDATE users
+       SET "passwordHash" = $1,
+           "mustChangePassword" = false
+       WHERE id = $2`,
+      [passwordHash, userId]
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: 'Password changed successfully.',
+    });
+
+  } catch (error) {
+    console.error('Password change error:', error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error.',
+    });
+  }
+  };

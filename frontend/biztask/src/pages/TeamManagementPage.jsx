@@ -1,0 +1,597 @@
+import { useMemo, useState } from 'react';
+import KpiCard from '../components/dashboard/KpiCard';
+import {
+  IconEmployees,
+  IconFilter,
+  IconGrid,
+  IconList,
+  IconPlus,
+  IconSearch,
+  IconTeams,
+} from '../components/icons/NavIcons';
+import TeamCardGrid from '../components/teams/TeamCardGrid';
+import TeamConfirmModal from '../components/teams/TeamConfirmModal';
+import TeamDetailsDrawer from '../components/teams/TeamDetailsDrawer';
+import TeamFormDrawer from '../components/teams/TeamFormDrawer';
+import TeamListView from '../components/teams/TeamListView';
+import { EMPLOYEE_DEPARTMENTS } from '../data/employeeManagementData';
+import {
+  getTeamLead,
+  getTeamMembers,
+  TEAM_STATUSES,
+} from '../data/teamManagementData';
+
+const ACCENT_CYCLE = ['blue', 'lavender', 'yellow', 'beige'];
+
+export default function TeamManagementPage({
+  role,
+  teams,
+  employees,
+  tasks,
+  onTeamsChange,
+  onEmployeesChange,
+  onTasksChange,
+  onOpenTaskDetails,
+}) {
+  const [viewMode, setViewMode] = useState('card'); // 'card' (default) | 'list'
+  const [searchQuery, setSearchQuery] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [showMobileFilters, setShowMobileFilters] = useState(false);
+
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [editingTeam, setEditingTeam] = useState(null);
+  const [selectedTeamId, setSelectedTeamId] = useState(null);
+  const [confirmModal, setConfirmModal] = useState(null);
+  const [feedback, setFeedback] = useState(null);
+
+  const canManage = role === 'super_admin' || role === 'admin';
+
+  // Summary Cards: Total Teams, Team Leads, Team Members
+  const summaryStats = useMemo(() => {
+    const distinctLeadIds = new Set(teams.map((t) => t.teamLeadId).filter(Boolean));
+    const assignedMembersCount = employees.filter(
+      (e) => e.role === 'Employee' && Boolean(e.teamId),
+    ).length;
+
+    return {
+      totalTeams: teams.length,
+      teamLeads: distinctLeadIds.size,
+      teamMembers: assignedMembersCount,
+    };
+  }, [teams, employees]);
+
+  const hasActiveFilters =
+    searchQuery.trim() !== '' || departmentFilter !== 'all' || statusFilter !== 'all';
+
+  const activeFilterCount = [
+    departmentFilter !== 'all',
+    statusFilter !== 'all',
+  ].filter(Boolean).length;
+
+  const filteredTeams = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return teams.filter((team) => {
+      if (departmentFilter !== 'all' && team.department !== departmentFilter) return false;
+      if (statusFilter !== 'all' && team.status !== statusFilter) return false;
+
+      if (q) {
+        const lead = getTeamLead(team, employees);
+        const members = getTeamMembers(team, employees);
+        const hay = [
+          team.name,
+          team.department,
+          team.description,
+          lead?.fullName || '',
+          ...members.map((m) => m.fullName),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [teams, employees, searchQuery, departmentFilter, statusFilter]);
+
+  const selectedTeam = useMemo(
+    () => teams.find((t) => t.id === selectedTeamId) || null,
+    [teams, selectedTeamId],
+  );
+
+  const handleClearFilters = () => {
+    setSearchQuery('');
+    setDepartmentFilter('all');
+    setStatusFilter('all');
+  };
+
+  const syncTeamAssignments = (teamId, teamName, leadId, selectedMemberIds) => {
+    const leadObj = employees.find((e) => e.id === leadId) || null;
+    const memberSet = new Set(selectedMemberIds);
+
+    onEmployeesChange((prev) =>
+      prev.map((emp) => {
+        if (memberSet.has(emp.id)) {
+          return {
+            ...emp,
+            teamId,
+            teamName,
+            reportingManagerId: leadObj?.id || emp.reportingManagerId,
+            reportingManagerName: leadObj?.fullName || emp.reportingManagerName,
+          };
+        }
+        // If employee previously belonged to this team (and is not the Team Lead / Admin), detach without deleting account
+        if (
+          emp.teamId === teamId &&
+          emp.id !== leadId &&
+          emp.role !== 'Super Admin' &&
+          emp.role !== 'Admin'
+        ) {
+          return {
+            ...emp,
+            teamId: '',
+            teamName: 'Unassigned',
+          };
+        }
+        return emp;
+      }),
+    );
+  };
+
+  const handleSaveTeam = (formData) => {
+    if (editingTeam) {
+      onTeamsChange((prev) =>
+        prev.map((team) =>
+          team.id === editingTeam.id
+            ? {
+                ...team,
+                name: formData.name,
+                description: formData.description,
+                department: formData.department,
+                teamLeadId: formData.teamLeadId,
+                status: formData.status,
+              }
+            : team,
+        ),
+      );
+      syncTeamAssignments(
+        editingTeam.id,
+        formData.name,
+        formData.teamLeadId,
+        formData.memberIds,
+      );
+      setFeedback({
+        type: 'success',
+        message: `${formData.name} updated and member assignments synchronized.`,
+      });
+    } else {
+      const nextNum =
+        teams.reduce((max, t) => {
+          const parsed = Number(String(t.id).replace('team-', ''));
+          return Number.isFinite(parsed) ? Math.max(max, parsed) : max;
+        }, 8) + 1;
+      const newTeamId = `team-${nextNum}`;
+
+      const newTeam = {
+        id: newTeamId,
+        name: formData.name,
+        description: formData.description,
+        department: formData.department,
+        teamLeadId: formData.teamLeadId,
+        status: formData.status,
+        accentTone: ACCENT_CYCLE[teams.length % ACCENT_CYCLE.length],
+        createdAt: '2026-12-18',
+      };
+
+      onTeamsChange((prev) => [newTeam, ...prev]);
+      syncTeamAssignments(
+        newTeamId,
+        formData.name,
+        formData.teamLeadId,
+        formData.memberIds,
+      );
+      setFeedback({
+        type: 'success',
+        message: `Team "${formData.name}" created with ${formData.memberIds.length} member(s).`,
+      });
+    }
+
+    setIsFormOpen(false);
+    setEditingTeam(null);
+  };
+
+  const handleConfirmChangeLead = (teamId, nextLeadId) => {
+    const team = teams.find((t) => t.id === teamId);
+    const nextLead = employees.find((e) => e.id === nextLeadId);
+    if (!team || !nextLead) return;
+
+    onTeamsChange((prev) =>
+      prev.map((t) => (t.id === teamId ? { ...t, teamLeadId: nextLeadId } : t)),
+    );
+
+    onEmployeesChange((prev) =>
+      prev.map((emp) => {
+        if (emp.teamId === teamId && emp.role === 'Employee') {
+          return {
+            ...emp,
+            reportingManagerId: nextLead.id,
+            reportingManagerName: nextLead.fullName,
+          };
+        }
+        return emp;
+      }),
+    );
+
+    // Update non-completed tasks linked to this team without deleting any task
+    if (onTasksChange) {
+      const memberNames = new Set(
+        employees.filter((e) => e.teamId === teamId).map((e) => e.fullName),
+      );
+      onTasksChange((prev) =>
+        prev.map((task) => {
+          const belongs =
+            task.teamId === teamId ||
+            (task.department === team.department &&
+              task.assignedEmployee &&
+              memberNames.has(task.assignedEmployee));
+          if (belongs && task.status !== 'Completed') {
+            return { ...task, teamLeadName: nextLead.fullName };
+          }
+          return task;
+        }),
+      );
+    }
+
+    setConfirmModal(null);
+    setFeedback({
+      type: 'success',
+      message: `${nextLead.fullName} is now the Team Lead for ${team.name}.`,
+    });
+  };
+
+  const handleConfirmToggleStatus = (teamId, nextStatus) => {
+    const team = teams.find((t) => t.id === teamId);
+    if (!team) return;
+
+    onTeamsChange((prev) =>
+      prev.map((t) => (t.id === teamId ? { ...t, status: nextStatus } : t)),
+    );
+    setConfirmModal(null);
+    setFeedback({
+      type: 'success',
+      message: `${team.name} marked ${nextStatus}. Existing employee accounts and tasks preserved.`,
+    });
+  };
+
+  const handleConfirmAddMember = (teamId, employeeId) => {
+    const team = teams.find((t) => t.id === teamId);
+    const emp = employees.find((e) => e.id === employeeId);
+    if (!team || !emp) return;
+
+    if (emp.teamId === teamId || emp.id === team.teamLeadId) {
+      setConfirmModal(null);
+      setFeedback({
+        type: 'error',
+        message: `${emp.fullName} is already assigned to ${team.name}.`,
+      });
+      return;
+    }
+
+    const lead = getTeamLead(team, employees);
+    onEmployeesChange((prev) =>
+      prev.map((item) =>
+        item.id === employeeId
+          ? {
+              ...item,
+              teamId: team.id,
+              teamName: team.name,
+              reportingManagerId: lead?.id || item.reportingManagerId,
+              reportingManagerName: lead?.fullName || item.reportingManagerName,
+            }
+          : item,
+      ),
+    );
+    setConfirmModal(null);
+    setFeedback({
+      type: 'success',
+      message: `${emp.fullName} added to ${team.name}.`,
+    });
+  };
+
+  const handleConfirmRemoveMember = (teamId, employeeId) => {
+    const team = teams.find((t) => t.id === teamId);
+    const emp = employees.find((e) => e.id === employeeId);
+    if (!team || !emp) return;
+
+    onEmployeesChange((prev) =>
+      prev.map((item) =>
+        item.id === employeeId
+          ? { ...item, teamId: '', teamName: 'Unassigned' }
+          : item,
+      ),
+    );
+    setConfirmModal(null);
+    setFeedback({
+      type: 'success',
+      message: `${emp.fullName} removed from ${team.name}. Employee account and task history preserved.`,
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-[16px]">
+      {/* 1. Heading & Create Team */}
+      <section className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <h2 className="text-[22px] sm:text-[24px] font-semibold leading-tight tracking-[-0.015em] text-[#292929]">
+            Team Management
+          </h2>
+          <p className="mt-1 text-[12px] text-[#666662]">
+            Organize department teams, assign Team Leads, and monitor shared task delivery.
+          </p>
+        </div>
+
+        {canManage && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingTeam(null);
+              setIsFormOpen(true);
+            }}
+            className="inline-flex h-[38px] shrink-0 items-center justify-center gap-2 rounded-[24px] bg-[#292929] px-4 text-[12px] font-medium text-white hover:bg-[#3A3A3A] transition-colors duration-150 cursor-pointer"
+          >
+            <IconPlus className="w-[15px] h-[15px] text-[#F5D66F]" />
+            <span>Create Team</span>
+          </button>
+        )}
+      </section>
+
+      {/* Feedback Banner */}
+      {feedback && (
+        <div
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+          className={[
+            'flex flex-wrap items-center justify-between gap-3 rounded-[14px] border px-4 py-2.5',
+            feedback.type === 'error'
+              ? 'border-[#E6B8B8] bg-[#FBE4E4] text-[#8E2A2A]'
+              : 'border-[#D7CCB1] bg-[#E7DDC5]/65 text-[#292929]',
+          ].join(' ')}
+        >
+          <p className="text-[12px] font-medium">{feedback.message}</p>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-[11px] font-semibold underline underline-offset-2 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* 2. Summary Cards (Total Teams, Team Leads, Team Members) */}
+      <section
+        aria-label="Team summary metrics"
+        className="grid grid-cols-1 sm:grid-cols-3 gap-[16px]"
+      >
+        <KpiCard
+          title="Total Teams"
+          value={summaryStats.totalTeams}
+          subtitle="Structured across departments"
+          tone="blue"
+          icon={<IconTeams className="w-[18px] h-[18px]" />}
+        />
+        <KpiCard
+          title="Team Leads"
+          value={summaryStats.teamLeads}
+          subtitle="Leading active team queues"
+          tone="lavender"
+          icon={<IconEmployees className="w-[18px] h-[18px]" />}
+        />
+        <KpiCard
+          title="Team Members"
+          value={summaryStats.teamMembers}
+          subtitle="Employees assigned to teams"
+          tone="yellow"
+          icon={<IconTeams className="w-[18px] h-[18px]" />}
+        />
+      </section>
+
+      {/* 3. Search, Filters & Card/List Toggle */}
+      <section
+        aria-label="Team filters and view mode"
+        className="rounded-[20px] border border-[#E4E1E0] bg-white p-4 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="relative flex-1 min-w-[200px]">
+            <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6E6E6B]">
+              <IconSearch className="w-[15px] h-[15px]" />
+            </span>
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search by team name, department, or Team Lead..."
+              aria-label="Search teams"
+              className="h-[38px] w-full rounded-[24px] border border-[#E4E1E0] bg-[#F8F8F6] pl-9 pr-4 text-[13px] text-[#292929] placeholder:text-[#7A7A76] focus:border-[#292929] focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowMobileFilters((p) => !p)}
+              aria-expanded={showMobileFilters}
+              className="inline-flex md:hidden h-[38px] items-center gap-1.5 rounded-[24px] border border-[#E4E1E0] bg-[#F8F8F6] px-3.5 text-[12px] font-medium text-[#292929] cursor-pointer"
+            >
+              <IconFilter />
+              <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
+            </button>
+
+            <div
+              role="group"
+              aria-label="Team view mode"
+              className="inline-flex h-[38px] items-center rounded-[24px] border border-[#E4E1E0] bg-[#F8F8F6] p-1"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('card')}
+                aria-pressed={viewMode === 'card'}
+                className={[
+                  'inline-flex h-[28px] items-center gap-1.5 rounded-[24px] px-3 text-[12px] font-medium transition-colors duration-150 cursor-pointer',
+                  viewMode === 'card'
+                    ? 'bg-[#292929] text-white'
+                    : 'text-[#52524E] hover:text-[#292929]',
+                ].join(' ')}
+              >
+                <IconGrid />
+                <span>Cards</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                aria-pressed={viewMode === 'list'}
+                className={[
+                  'inline-flex h-[28px] items-center gap-1.5 rounded-[24px] px-3 text-[12px] font-medium transition-colors duration-150 cursor-pointer',
+                  viewMode === 'list'
+                    ? 'bg-[#292929] text-white'
+                    : 'text-[#52524E] hover:text-[#292929]',
+                ].join(' ')}
+              >
+                <IconList />
+                <span>List</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div
+          className={[
+            showMobileFilters ? 'grid' : 'hidden md:grid',
+            'grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1',
+          ].join(' ')}
+        >
+          <select
+            aria-label="Filter teams by department"
+            value={departmentFilter}
+            onChange={(e) => setDepartmentFilter(e.target.value)}
+            className="h-[36px] rounded-[14px] border border-[#E4E1E0] bg-[#F8F8F6] px-3 text-[12px] text-[#292929] focus:border-[#292929] focus:outline-none cursor-pointer"
+          >
+            <option value="all">All Departments</option>
+            {EMPLOYEE_DEPARTMENTS.map((dept) => (
+              <option key={dept} value={dept}>
+                {dept}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter teams by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="h-[36px] rounded-[14px] border border-[#E4E1E0] bg-[#F8F8F6] px-3 text-[12px] text-[#292929] focus:border-[#292929] focus:outline-none cursor-pointer"
+          >
+            <option value="all">All Statuses</option>
+            {TEAM_STATUSES.map((st) => (
+              <option key={st} value={st}>
+                {st}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            disabled={!hasActiveFilters}
+            onClick={handleClearFilters}
+            className="h-[36px] rounded-[24px] border border-[#E4E1E0] bg-[#F8F8F6] px-3 text-[12px] font-medium text-[#292929] hover:border-[#292929] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+          >
+            Clear Filters
+          </button>
+        </div>
+      </section>
+
+      {/* 4. Team Cards (default) or List View */}
+      {viewMode === 'card' ? (
+        <TeamCardGrid
+          teams={filteredTeams}
+          employees={employees}
+          tasks={tasks}
+          onViewTeam={(team) => setSelectedTeamId(team.id)}
+          onEditTeam={(team) => {
+            setEditingTeam(team);
+            setIsFormOpen(true);
+          }}
+          onChangeTeamLead={(team) =>
+            setConfirmModal({ type: 'change-lead', team })
+          }
+          onToggleTeamStatus={(team) =>
+            setConfirmModal({ type: 'toggle-status', team })
+          }
+          onClearFilters={handleClearFilters}
+        />
+      ) : (
+        <TeamListView
+          teams={filteredTeams}
+          employees={employees}
+          tasks={tasks}
+          onViewTeam={(team) => setSelectedTeamId(team.id)}
+          onEditTeam={(team) => {
+            setEditingTeam(team);
+            setIsFormOpen(true);
+          }}
+          onClearFilters={handleClearFilters}
+        />
+      )}
+
+      {/* Create / Edit Team Drawer */}
+      <TeamFormDrawer
+        isOpen={isFormOpen}
+        editingTeam={editingTeam}
+        teams={teams}
+        employees={employees}
+        onClose={() => {
+          setIsFormOpen(false);
+          setEditingTeam(null);
+        }}
+        onSave={handleSaveTeam}
+      />
+
+      {/* Team Details Drawer */}
+      <TeamDetailsDrawer
+        team={selectedTeam}
+        employees={employees}
+        tasks={tasks}
+        onClose={() => setSelectedTeamId(null)}
+        onEditTeam={(team) => {
+          setSelectedTeamId(null);
+          setEditingTeam(team);
+          setIsFormOpen(true);
+        }}
+        onRequestChangeLead={(team) =>
+          setConfirmModal({ type: 'change-lead', team })
+        }
+        onRequestToggleStatus={(team) =>
+          setConfirmModal({ type: 'toggle-status', team })
+        }
+        onRequestAddMember={(team, employee) =>
+          setConfirmModal({ type: 'add-member', team, employee })
+        }
+        onRequestRemoveMember={(team, employee) =>
+          setConfirmModal({ type: 'remove-member', team, employee })
+        }
+        onOpenTaskDetails={(task) => {
+          setSelectedTeamId(null);
+          onOpenTaskDetails(task.id);
+        }}
+      />
+
+      {/* Confirmation Modals */}
+      <TeamConfirmModal
+        modalState={confirmModal}
+        employees={employees}
+        onCancel={() => setConfirmModal(null)}
+        onConfirmChangeLead={handleConfirmChangeLead}
+        onConfirmToggleStatus={handleConfirmToggleStatus}
+        onConfirmAddMember={handleConfirmAddMember}
+        onConfirmRemoveMember={handleConfirmRemoveMember}
+      />
+    </div>
+  );
+}
