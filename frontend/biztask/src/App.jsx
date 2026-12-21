@@ -800,18 +800,17 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
-  const handleBackendLogin = async ({ email, password, role }) => {
-    const session = await loginUser({ email, password, role });
-    const resolvedUserRole = session.user?.role || role || PORTAL_ROLES.SUPER_ADMIN;
+  const handleBackendLogin = async ({ email, password }) => {
+    const session = await loginUser({ email, password });
 
     const normalizedSession = {
       token: session.token,
-      role: resolvedUserRole,
+      role: PORTAL_ROLES.SUPER_ADMIN,
       mustChangePassword: session.mustChangePassword,
       user: {
         ...session.user,
         name: session.user.fullName,
-        role: resolvedUserRole,
+        role: PORTAL_ROLES.SUPER_ADMIN,
       },
     };
 
@@ -824,7 +823,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     if (!session.mustChangePassword) {
       const resolved = resolveAuthenticatedPortalRoute(
         '/',
-        resolvedUserRole
+        PORTAL_ROLES.SUPER_ADMIN
       );
 
       setActiveRole(resolved.role);
@@ -989,6 +988,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
         isDevMode={IS_DEV_MODE}
         userAccounts={sharedUserAccounts}
         onBackHome={() => navigatePublic('/')}
+        onDevLogin={handleDevLogin}
         onBackendLogin={handleBackendLogin}
         onBackendFirstLoginPasswordChange={handleBackendFirstLoginPasswordChange}
       />
