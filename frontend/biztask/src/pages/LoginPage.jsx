@@ -285,14 +285,13 @@ export default function LoginPage({
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M19 12H5M12 19l-7-7 7-7" />
               </svg>
-              <span>Back to Home</span>
             </a>
           </div>
 
           {mode === 'login' && (
             <form className="split-form" onSubmit={handleSignIn} noValidate>
               <p className="eyebrow">BizTask Workspace</p>
-              <h1 style={{ marginBottom: "20px" }}>Login to BizTask</h1>
+              <h1>Login to BizTask</h1>
 
               <div className="role-switcher" role="tablist" aria-label="Portal role">
                 {DEV_PORTAL_PREVIEWS.map((item) => (
@@ -312,8 +311,23 @@ export default function LoginPage({
                 ))}
               </div>
 
+              <select
+                className="role-select"
+                aria-label="Select portal role"
+                value={selectedRole}
+                onChange={(e) => {
+                  resetMessages();
+                  setSelectedRole(e.target.value);
+                }}
+              >
+                {DEV_PORTAL_PREVIEWS.map((item) => (
+                  <option key={item.role} value={item.role}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
 
-              <div className="fl" style={{ marginTop: "40px" }}>
+              <div className="fl">
                 <label htmlFor="login-email">Email address</label>
                 <input
                   id="login-email"
