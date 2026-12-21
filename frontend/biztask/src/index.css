@@ -1,7 +1,33 @@
 @import "tailwindcss";
 
+@theme {
+  --color-ink: #292929;
+  --color-bg: #F8F8F6;
+  --color-accent: #F5D66F;
+  --color-coral: #E86E56;
+  --color-olive: #566E4B;
+  --color-line: #E4E1E0;
+  --color-lav: #E5D9E9;
+  --color-blue: #CBD9E6;
+  --color-sand: #E7DDC5;
+  --color-muted: #6B6B68;
+
+  --font-sans: "Plus Jakarta Sans", "Plus Jakarta Sans Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", "Plus Jakarta Sans Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-body: "Plus Jakarta Sans", "Plus Jakarta Sans Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@font-face {
+  font-family: 'Plus Jakarta Sans Fallback';
+  src: local('Arial'), local('Helvetica Neue'), local('Segoe UI');
+  size-adjust: 103%;
+  ascent-override: 96%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+}
+
 :root {
-  --font-family: 'Manrope', 'Inter', Arial, sans-serif;
+  --font-family: 'Plus Jakarta Sans', 'Plus Jakarta Sans Fallback', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --sidebar-width: 80px;
   --sidebar-expanded-width: 244px;
   --header-height: 68px;
