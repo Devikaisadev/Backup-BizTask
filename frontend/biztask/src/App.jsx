@@ -82,6 +82,7 @@ import {
   loginUser,
   changeUserPassword,
 } from './services/authService';
+import { fetchEmployees } from './services/employeeService';
 import MeetingsPage from './pages/MeetingsPage';
 import MyTasksPage from './pages/MyTasksPage';
 import MyTeamPage from './pages/MyTeamPage';
@@ -177,7 +178,11 @@ function getInitialPortalState(authenticatedSession = null) {
 }
 
 export default function App({ authenticatedSession = null, onSessionLogout = null }) {
-  const [backendSession, setBackendSession] = useState(authenticatedSession);
+  // temp -- const [backendSession, setBackendSession] = useState(authenticatedSession);
+  const [backendSession, setBackendSession] = useState(() => {
+    const saved = localStorage.getItem('biztask_session');
+    return saved ? JSON.parse(saved) : authenticatedSession;
+  });
   const [initialPortal] = useState(() => getInitialPortalState(authenticatedSession));
   const [viewType, setViewType] = useState(initialPortal.viewType);
   const [activeRole, setActiveRole] = useState(initialPortal.initialRole);
@@ -195,8 +200,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   });
   const baseUser = usersByRole[activeRole] || MOCK_SUPER_ADMIN_USER;
   const currentUser = backendSession?.user
-  ? { ...baseUser, ...backendSession.user }
-  : baseUser;
+    ? { ...baseUser, ...backendSession.user }
+    : baseUser;
 
   const [organizationSettings, setOrganizationSettings] = useState(
     INITIAL_ORGANIZATION_SETTINGS,
@@ -253,6 +258,43 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   }, [initialPortal]);
   const [sharedTasks, setSharedTasks] = useState(INITIAL_TASKS);
   const [sharedEmployees, setSharedEmployees] = useState(INITIAL_EMPLOYEES);
+  const [employeesLoading, setEmployeesLoading] = useState(false);
+  const [employeesLoadError, setEmployeesLoadError] = useState('');
+  useEffect(() => {
+    const token = backendSession?.token;
+    const canFetchEmployees =
+      token &&
+      (activeRole === PORTAL_ROLES.SUPER_ADMIN || activeRole === PORTAL_ROLES.ADMIN);
+
+    if (!canFetchEmployees) {
+      return;
+    }
+
+    let cancelled = false;
+    setEmployeesLoading(true);
+    setEmployeesLoadError('');
+
+    fetchEmployees(token)
+      .then((rows) => {
+        if (cancelled) return;
+        setSharedEmployees(rows);
+        setSharedUserAccounts((prevAccounts) =>
+          syncAccountsWithEmployees(prevAccounts, rows),
+        );
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setEmployeesLoadError(err.message || 'Failed to load employees from backend.');
+      })
+      .finally(() => {
+        if (!cancelled) setEmployeesLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [backendSession?.token, activeRole]);
+
   const [sharedTeams, setSharedTeams] = useState(INITIAL_TEAMS);
   const [sharedClients, setSharedClients] = useState(INITIAL_CLIENTS);
   const [sharedOnboardingRequests, setSharedOnboardingRequests] = useState(
@@ -434,11 +476,11 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
         prev.map((acc) =>
           acc.id === account.id
             ? {
-                ...acc,
-                lastInviteSentAt: 'Just now (Dec 18, 2026)',
-                invitationState:
-                  'Re-sent mock invitation (backend emails fresh temporary credential)',
-              }
+              ...acc,
+              lastInviteSentAt: 'Just now (Dec 18, 2026)',
+              invitationState:
+                'Re-sent mock invitation (backend emails fresh temporary credential)',
+            }
             : acc,
         ),
       );
@@ -458,13 +500,13 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
         prev.map((acc) =>
           acc.id === account.id
             ? {
-                ...acc,
-                accountStatus: 'Password Change Required',
-                mustChangePassword: true,
-                lastPasswordResetAt: 'Just now (Dec 18, 2026)',
-                invitationState:
-                  'Backend password reset queued (first-login change enforced)',
-              }
+              ...acc,
+              accountStatus: 'Password Change Required',
+              mustChangePassword: true,
+              lastPasswordResetAt: 'Just now (Dec 18, 2026)',
+              invitationState:
+                'Backend password reset queued (first-login change enforced)',
+            }
             : acc,
         ),
       );
@@ -717,23 +759,58 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
-   const handleBackendLogin = async ({ email, password }) => {
-   const session = await loginUser({ email, password });
+  const handleBackendLogin = async ({ email, password }) => {
+    const session = await loginUser({ email, password });
 
-   const normalizedSession = {
-    token: session.token,
-    role: PORTAL_ROLES.SUPER_ADMIN,
-    mustChangePassword: session.mustChangePassword,
-    user: {
-      ...session.user,
-      name: session.user.fullName,
+    const normalizedSession = {
+      token: session.token,
       role: PORTAL_ROLES.SUPER_ADMIN,
-    },
-   };
+      mustChangePassword: session.mustChangePassword,
+      user: {
+        ...session.user,
+        name: session.user.fullName,
+        role: PORTAL_ROLES.SUPER_ADMIN,
+      },
+    };
 
-   setBackendSession(normalizedSession);
+    setBackendSession(normalizedSession);
+    localStorage.setItem(
+      'biztask_session',
+      JSON.stringify(normalizedSession)
+    );
 
-   if (!session.mustChangePassword) {
+    if (!session.mustChangePassword) {
+      const resolved = resolveAuthenticatedPortalRoute(
+        '/',
+        PORTAL_ROLES.SUPER_ADMIN
+      );
+
+      setActiveRole(resolved.role);
+      setActiveItemId(resolved.itemId);
+      setViewType('portal');
+    }
+
+    return normalizedSession;
+  };
+
+  const handleBackendFirstLoginPasswordChange = async ({
+    currentPassword,
+    newPassword,
+    session,
+  }) => {
+    await changeUserPassword({
+      currentPassword,
+      newPassword,
+      session,
+    });
+
+    const updatedSession = {
+      ...session,
+      mustChangePassword: false,
+    };
+
+    setBackendSession(updatedSession);
+
     const resolved = resolveAuthenticatedPortalRoute(
       '/',
       PORTAL_ROLES.SUPER_ADMIN
@@ -742,39 +819,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     setActiveRole(resolved.role);
     setActiveItemId(resolved.itemId);
     setViewType('portal');
-   }
 
-   return normalizedSession;
-   };
-
-  const handleBackendFirstLoginPasswordChange = async ({
-  currentPassword,
-  newPassword,
-  session,
-  }) => {
-  await changeUserPassword({
-    currentPassword,
-    newPassword,
-    session,
-  });
-
-  const updatedSession = {
-    ...session,
-    mustChangePassword: false,
-  };
-
-  setBackendSession(updatedSession);
-
-  const resolved = resolveAuthenticatedPortalRoute(
-    '/',
-    PORTAL_ROLES.SUPER_ADMIN
-  );
-
-  setActiveRole(resolved.role);
-  setActiveItemId(resolved.itemId);
-  setViewType('portal');
-
-  return updatedSession;
+    return updatedSession;
   };
 
   const handleDevLogin = ({ role, email, name }) => {
@@ -802,10 +848,10 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const matchingModules = normalizedQuery
     ? navItems.filter(
-        (item) =>
-          item.label.toLowerCase().includes(normalizedQuery) ||
-          item.description.toLowerCase().includes(normalizedQuery),
-      )
+      (item) =>
+        item.label.toLowerCase().includes(normalizedQuery) ||
+        item.description.toLowerCase().includes(normalizedQuery),
+    )
     : [];
 
   const handleMarkAllRead = () => {
@@ -851,6 +897,9 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   };
 
   const handleLogout = () => {
+    localStorage.removeItem('biztask_session');
+    setBackendSession(null);
+
     setLogoutNotice(true);
     appendDemoActivity({
       module: 'Authentication',
@@ -1281,13 +1330,13 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
                   prev.map((emp) =>
                     emp.id === mergedUser.linkedEmployeeId
                       ? {
-                          ...emp,
-                          fullName: mergedUser.name,
-                          initials: mergedUser.initials,
-                          email: mergedUser.email,
-                          contactNumber: mergedUser.phone,
-                          avatarUrl: mergedUser.avatarUrl,
-                        }
+                        ...emp,
+                        fullName: mergedUser.name,
+                        initials: mergedUser.initials,
+                        email: mergedUser.email,
+                        contactNumber: mergedUser.phone,
+                        avatarUrl: mergedUser.avatarUrl,
+                      }
                       : emp,
                   ),
                 );
@@ -1500,13 +1549,13 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
                   prev.map((emp) =>
                     emp.id === mergedUser.linkedEmployeeId
                       ? {
-                          ...emp,
-                          fullName: mergedUser.name,
-                          initials: mergedUser.initials,
-                          email: mergedUser.email,
-                          contactNumber: mergedUser.phone,
-                          avatarUrl: mergedUser.avatarUrl,
-                        }
+                        ...emp,
+                        fullName: mergedUser.name,
+                        initials: mergedUser.initials,
+                        email: mergedUser.email,
+                        contactNumber: mergedUser.phone,
+                        avatarUrl: mergedUser.avatarUrl,
+                      }
                       : emp,
                   ),
                 );
@@ -1601,13 +1650,13 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
                   prev.map((emp) =>
                     emp.id === mergedUser.linkedEmployeeId
                       ? {
-                          ...emp,
-                          fullName: mergedUser.name,
-                          initials: mergedUser.initials,
-                          email: mergedUser.email,
-                          contactNumber: mergedUser.phone,
-                          avatarUrl: mergedUser.avatarUrl,
-                        }
+                        ...emp,
+                        fullName: mergedUser.name,
+                        initials: mergedUser.initials,
+                        email: mergedUser.email,
+                        contactNumber: mergedUser.phone,
+                        avatarUrl: mergedUser.avatarUrl,
+                      }
                       : emp,
                   ),
                 );
@@ -1695,6 +1744,9 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
       ) : !isProfileView && activeItem.id === 'employees' ? (
         <EmployeeManagementPage
           role={activeRole}
+          authToken={backendSession?.token || ''}
+          isLoadingEmployees={employeesLoading}
+          employeesLoadError={employeesLoadError}
           employees={sharedEmployees}
           onEmployeesChange={handleEmployeesSync}
           teams={sharedTeams}
@@ -1869,13 +1921,13 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
                 prev.map((emp) =>
                   emp.id === mergedUser.linkedEmployeeId
                     ? {
-                        ...emp,
-                        fullName: mergedUser.name,
-                        initials: mergedUser.initials,
-                        email: mergedUser.email,
-                        contactNumber: mergedUser.phone,
-                        avatarUrl: mergedUser.avatarUrl,
-                      }
+                      ...emp,
+                      fullName: mergedUser.name,
+                      initials: mergedUser.initials,
+                      email: mergedUser.email,
+                      contactNumber: mergedUser.phone,
+                      avatarUrl: mergedUser.avatarUrl,
+                    }
                     : emp,
                 ),
               );

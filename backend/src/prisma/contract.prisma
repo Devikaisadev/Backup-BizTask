@@ -29,3 +29,31 @@ model User {
 
   @@map("users")
 }
+
+model Employee {
+  id                   Uuid     @id @onCreate(uuid())
+  employeeCode         String   @unique
+  userId               Uuid?    @unique
+  fullName             String
+  initials             String
+  avatarUrl            String?
+  email                String   @unique
+  contactNumber        String?
+  designation          String
+  department           String
+  teamId               String?
+  teamName             String?
+  role                 String
+  reportingManagerId   String?
+  reportingManagerName String?
+  joiningDate          String?
+  status               String   @default("Active")
+  responsibilities     Json?
+  taskMetrics          Json?
+  monthlyAttendance    Json?
+  recentActivity       Json?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @default(now())
+
+  @@map("employees")
+}
