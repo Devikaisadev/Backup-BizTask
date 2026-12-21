@@ -82,6 +82,7 @@ import {
   loginUser,
   changeUserPassword,
 } from './services/authService';
+import { fetchEmployees } from './services/employeeService';
 import { fetchTasks } from './services/taskService';
 import MeetingsPage from './pages/MeetingsPage';
 import MyTasksPage from './pages/MyTasksPage';
@@ -298,6 +299,43 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     };
   }, [backendSession?.token]);
   const [sharedEmployees, setSharedEmployees] = useState(INITIAL_EMPLOYEES);
+  const [employeesLoading, setEmployeesLoading] = useState(false);
+  const [employeesLoadError, setEmployeesLoadError] = useState('');
+  useEffect(() => {
+    const token = backendSession?.token;
+    const canFetchEmployees =
+      token &&
+      (activeRole === PORTAL_ROLES.SUPER_ADMIN || activeRole === PORTAL_ROLES.ADMIN);
+
+    if (!canFetchEmployees) {
+      return;
+    }
+
+    let cancelled = false;
+    setEmployeesLoading(true);
+    setEmployeesLoadError('');
+
+    fetchEmployees(token)
+      .then((rows) => {
+        if (cancelled) return;
+        setSharedEmployees(rows);
+        setSharedUserAccounts((prevAccounts) =>
+          syncAccountsWithEmployees(prevAccounts, rows),
+        );
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setEmployeesLoadError(err.message || 'Failed to load employees from backend.');
+      })
+      .finally(() => {
+        if (!cancelled) setEmployeesLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [backendSession?.token, activeRole]);
+
   const [sharedTeams, setSharedTeams] = useState(INITIAL_TEAMS);
   const [sharedClients, setSharedClients] = useState(INITIAL_CLIENTS);
   const [sharedOnboardingRequests, setSharedOnboardingRequests] = useState(
@@ -777,6 +815,10 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     };
 
     setBackendSession(normalizedSession);
+    localStorage.setItem(
+      'biztask_session',
+      JSON.stringify(normalizedSession)
+    );
 
     if (!session.mustChangePassword) {
       const resolved = resolveAuthenticatedPortalRoute(
@@ -896,6 +938,9 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   };
 
   const handleLogout = () => {
+    localStorage.removeItem('biztask_session');
+    setBackendSession(null);
+
     setLogoutNotice(true);
     appendDemoActivity({
       module: 'Authentication',
@@ -1751,6 +1796,9 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
       ) : !isProfileView && activeItem.id === 'employees' ? (
         <EmployeeManagementPage
           role={activeRole}
+          authToken={backendSession?.token || ''}
+          isLoadingEmployees={employeesLoading}
+          employeesLoadError={employeesLoadError}
           employees={sharedEmployees}
           onEmployeesChange={handleEmployeesSync}
           teams={sharedTeams}

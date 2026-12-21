@@ -1,0 +1,665 @@
+import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
+import pg from 'pg';
+import 'dotenv/config';
+
+const { Pool } = pg;
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+});
+
+const PROTECTED_ROLES = new Set(['Super Admin', 'Admin']);
+const ALLOWED_OPERATIONAL_ROLES = new Set(['Employee', 'Team Lead']);
+const ALLOWED_STATUSES = new Set(['Active', 'Inactive']);
+
+const toUserRole = (operationalRole) =>
+  operationalRole === 'Team Lead' ? 'team_lead' : 'employee';
+
+const buildInitials = (fullName = '') => {
+  const parts = String(fullName).trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'BZ';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
+
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
+const mapEmployeeRow = (row) => ({
+  id: row.employee_code,
+  userId: row.user_id,
+  fullName: row.full_name,
+  initials: row.initials,
+  avatarUrl: row.avatar_url || null,
+  email: row.email,
+  contactNumber: row.contact_number || '',
+  designation: row.designation,
+  department: row.department,
+  teamId: row.team_id || '',
+  teamName: row.team_name || '',
+  role: row.role,
+  reportingManagerId: row.reporting_manager_id || '',
+  reportingManagerName: row.reporting_manager_name || 'Leadership',
+  joiningDate: row.joining_date || '',
+  status: row.status || 'Active',
+  responsibilities: Array.isArray(row.responsibilities) ? row.responsibilities : [],
+  taskMetrics: row.task_metrics || {
+    totalAssigned: 0,
+    completed: 0,
+    pending: 0,
+    overdue: 0,
+  },
+  monthlyAttendance: row.monthly_attendance || {
+    monthLabel: 'December 2026',
+    present: 0,
+    absent: 0,
+    leave: 0,
+    halfDay: 0,
+    wfh: 0,
+  },
+  recentActivity: Array.isArray(row.recent_activity) ? row.recent_activity : [],
+});
+
+const generateNextEmployeeCode = async (client) => {
+  const result = await client.query(
+    `SELECT employee_code FROM employees WHERE employee_code ~ '^EMP-[0-9]+$'`,
+  );
+  let maxNumber = 1000;
+  for (const row of result.rows) {
+    const num = Number.parseInt(row.employee_code.replace('EMP-', ''), 10);
+    if (!Number.isNaN(num) && num > maxNumber) {
+      maxNumber = num;
+    }
+  }
+  return `EMP-${maxNumber + 1}`;
+};
+
+export const listEmployees = async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT * FROM employees ORDER BY employee_code ASC, created_at ASC`,
+    );
+
+    return res.status(200).json({
+      success: true,
+      employees: result.rows.map(mapEmployeeRow),
+    });
+  } catch (error) {
+    console.error('List employees error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load employees from database.',
+    });
+  }
+};
+
+export const createEmployee = async (req, res) => {
+  const {
+    id,
+    fullName,
+    email,
+    contactNumber,
+    designation,
+    department,
+    role,
+    teamId,
+    teamName,
+    reportingManagerId,
+    reportingManagerName,
+    joiningDate,
+    avatarUrl,
+  } = req.body || {};
+
+  const trimmedName = String(fullName || '').trim();
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const trimmedDesignation = String(designation || '').trim();
+  const trimmedDepartment = String(department || '').trim();
+  const requestedRole = String(role || 'Employee').trim();
+
+  if (!trimmedName || !normalizedEmail || !trimmedDesignation || !trimmedDepartment) {
+    return res.status(400).json({
+      success: false,
+      message: 'Full name, email, designation, and department are required.',
+    });
+  }
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Please provide a valid email address.',
+    });
+  }
+
+  if (!ALLOWED_OPERATIONAL_ROLES.has(requestedRole)) {
+    return res.status(403).json({
+      success: false,
+      message: 'Only Employee or Team Lead accounts can be created from Employee Management.',
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const duplicateEmp = await client.query(
+      `SELECT employee_code FROM employees WHERE LOWER(email) = $1 LIMIT 1`,
+      [normalizedEmail],
+    );
+    if (duplicateEmp.rows.length > 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        success: false,
+        message: 'An employee with this email address already exists.',
+      });
+    }
+
+    const duplicateUser = await client.query(
+      `SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1`,
+      [normalizedEmail],
+    );
+    if (duplicateUser.rows.length > 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        success: false,
+        message: 'A user account with this email address already exists.',
+      });
+    }
+
+    let employeeCode = String(id || '').trim();
+    if (employeeCode) {
+      const codeExists = await client.query(
+        `SELECT 1 FROM employees WHERE employee_code = $1 LIMIT 1`,
+        [employeeCode],
+      );
+      if (codeExists.rows.length > 0) {
+        employeeCode = await generateNextEmployeeCode(client);
+      }
+    } else {
+      employeeCode = await generateNextEmployeeCode(client);
+    }
+
+    const userId = crypto.randomUUID();
+    const employeeUuid = crypto.randomUUID();
+    const tempPassword = process.env.DEFAULT_EMPLOYEE_PASSWORD || 'BizTask@123';
+    const passwordHash = await bcrypt.hash(tempPassword, 10);
+
+    await client.query(
+      `INSERT INTO users (
+        id,
+        "fullName",
+        email,
+        "contactNumber",
+        "passwordHash",
+        role,
+        "accountStatus",
+        "mustChangePassword",
+        "isInitialSuperAdmin",
+        "createdAt"
+      ) VALUES ($1, $2, $3, $4, $5, $6, 'Active', true, false, NOW())`,
+      [
+        userId,
+        trimmedName,
+        normalizedEmail,
+        String(contactNumber || '').trim() || null,
+        passwordHash,
+        toUserRole(requestedRole),
+      ],
+    );
+
+    const initials = buildInitials(trimmedName);
+    const defaultResponsibilities =
+      requestedRole === 'Team Lead'
+        ? [
+            `Lead daily execution for ${teamName || trimmedDepartment}`,
+            'Review team deliverables and unblock tasks',
+          ]
+        : [
+            `Deliver assigned ${trimmedDepartment} tasks on schedule`,
+            'Maintain daily work updates and collaboration',
+          ];
+
+    const defaultTaskMetrics = {
+      totalAssigned: 0,
+      completed: 0,
+      pending: 0,
+      overdue: 0,
+    };
+
+    const defaultAttendance = {
+      monthLabel: 'December 2026',
+      present: 0,
+      absent: 0,
+      leave: 0,
+      halfDay: 0,
+      wfh: 0,
+    };
+
+    const recentActivity = [
+      {
+        id: `ea-${Date.now()}`,
+        title: 'Account created by Super Admin',
+        detail: `Onboarded to ${trimmedDepartment} (${teamName || 'Unassigned'})`,
+        timestamp: todayIso(),
+      },
+    ];
+
+    const insertResult = await client.query(
+      `INSERT INTO employees (
+        id,
+        employee_code,
+        user_id,
+        full_name,
+        initials,
+        avatar_url,
+        email,
+        contact_number,
+        designation,
+        department,
+        team_id,
+        team_name,
+        role,
+        reporting_manager_id,
+        reporting_manager_name,
+        joining_date,
+        status,
+        responsibilities,
+        task_metrics,
+        monthly_attendance,
+        recent_activity,
+        created_at,
+        updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+        'Active', $17::jsonb, $18::jsonb, $19::jsonb, $20::jsonb, NOW(), NOW()
+      )
+      RETURNING *`,
+      [
+        employeeUuid,
+        employeeCode,
+        userId,
+        trimmedName,
+        initials,
+        avatarUrl || null,
+        normalizedEmail,
+        String(contactNumber || '').trim() || null,
+        trimmedDesignation,
+        trimmedDepartment,
+        String(teamId || '').trim() || null,
+        String(teamName || '').trim() || null,
+        requestedRole,
+        String(reportingManagerId || '').trim() || null,
+        String(reportingManagerName || '').trim() || 'Leadership',
+        String(joiningDate || '').trim() || todayIso(),
+        JSON.stringify(defaultResponsibilities),
+        JSON.stringify(defaultTaskMetrics),
+        JSON.stringify(defaultAttendance),
+        JSON.stringify(recentActivity),
+      ],
+    );
+
+    await client.query('COMMIT');
+
+    return res.status(201).json({
+      success: true,
+      message: 'Employee added successfully.',
+      employee: mapEmployeeRow(insertResult.rows[0]),
+    });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('Create employee error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to create employee.',
+    });
+  } finally {
+    client.release();
+  }
+};
+
+export const updateEmployee = async (req, res) => {
+  const employeeCode = String(req.params.id || '').trim();
+  const {
+    fullName,
+    email,
+    contactNumber,
+    designation,
+    department,
+    role,
+    teamId,
+    teamName,
+    reportingManagerId,
+    reportingManagerName,
+    joiningDate,
+    avatarUrl,
+  } = req.body || {};
+
+  const trimmedName = String(fullName || '').trim();
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const trimmedDesignation = String(designation || '').trim();
+  const trimmedDepartment = String(department || '').trim();
+  const requestedRole = String(role || 'Employee').trim();
+
+  if (!trimmedName || !normalizedEmail || !trimmedDesignation || !trimmedDepartment) {
+    return res.status(400).json({
+      success: false,
+      message: 'Full name, email, designation, and department are required.',
+    });
+  }
+
+  if (!ALLOWED_OPERATIONAL_ROLES.has(requestedRole)) {
+    return res.status(403).json({
+      success: false,
+      message: 'Role can only be set to Employee or Team Lead.',
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const existingRes = await client.query(
+      `SELECT * FROM employees WHERE employee_code = $1 LIMIT 1`,
+      [employeeCode],
+    );
+    if (existingRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({
+        success: false,
+        message: 'Employee not found.',
+      });
+    }
+
+    const existing = existingRes.rows[0];
+    if (PROTECTED_ROLES.has(existing.role)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        success: false,
+        message: 'Super Admin and Admin accounts are protected and cannot be modified.',
+      });
+    }
+
+    const duplicateEmp = await client.query(
+      `SELECT employee_code FROM employees WHERE LOWER(email) = $1 AND employee_code <> $2 LIMIT 1`,
+      [normalizedEmail, employeeCode],
+    );
+    if (duplicateEmp.rows.length > 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        success: false,
+        message: 'Another employee already uses this email address.',
+      });
+    }
+
+    if (existing.user_id) {
+      const duplicateUser = await client.query(
+        `SELECT id FROM users WHERE LOWER(email) = $1 AND id <> $2 LIMIT 1`,
+        [normalizedEmail, existing.user_id],
+      );
+      if (duplicateUser.rows.length > 0) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          success: false,
+          message: 'Another user account already uses this email address.',
+        });
+      }
+    }
+
+    const prevActivity = Array.isArray(existing.recent_activity) ? existing.recent_activity : [];
+    const nextActivity = [
+      {
+        id: `ea-${Date.now()}`,
+        title: 'Profile details updated',
+        detail: `Department: ${trimmedDepartment} · Role: ${requestedRole}`,
+        timestamp: todayIso(),
+      },
+      ...prevActivity.slice(0, 9),
+    ];
+
+    const updatedRes = await client.query(
+      `UPDATE employees
+       SET full_name = $1,
+           initials = $2,
+           avatar_url = $3,
+           email = $4,
+           contact_number = $5,
+           designation = $6,
+           department = $7,
+           team_id = $8,
+           team_name = $9,
+           role = $10,
+           reporting_manager_id = $11,
+           reporting_manager_name = $12,
+           joining_date = $13,
+           recent_activity = $14::jsonb,
+           updated_at = NOW()
+       WHERE employee_code = $15
+       RETURNING *`,
+      [
+        trimmedName,
+        buildInitials(trimmedName),
+        avatarUrl !== undefined ? avatarUrl : existing.avatar_url,
+        normalizedEmail,
+        String(contactNumber || '').trim() || null,
+        trimmedDesignation,
+        trimmedDepartment,
+        String(teamId || '').trim() || null,
+        String(teamName || '').trim() || null,
+        requestedRole,
+        String(reportingManagerId || '').trim() || null,
+        String(reportingManagerName || '').trim() || 'Leadership',
+        String(joiningDate || '').trim() || existing.joining_date,
+        JSON.stringify(nextActivity),
+        employeeCode,
+      ],
+    );
+
+    if (existing.user_id) {
+      await client.query(
+        `UPDATE users
+         SET "fullName" = $1,
+             email = $2,
+             "contactNumber" = $3,
+             role = $4
+         WHERE id = $5`,
+        [
+          trimmedName,
+          normalizedEmail,
+          String(contactNumber || '').trim() || null,
+          toUserRole(requestedRole),
+          existing.user_id,
+        ],
+      );
+    }
+
+    await client.query('COMMIT');
+
+    return res.status(200).json({
+      success: true,
+      message: 'Employee updated successfully.',
+      employee: mapEmployeeRow(updatedRes.rows[0]),
+    });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('Update employee error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update employee.',
+    });
+  } finally {
+    client.release();
+  }
+};
+
+export const updateEmployeeStatus = async (req, res) => {
+  const employeeCode = String(req.params.id || '').trim();
+  const nextStatus = String(req.body?.status || '').trim();
+
+  if (!ALLOWED_STATUSES.has(nextStatus)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Status must be Active or Inactive.',
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const existingRes = await client.query(
+      `SELECT * FROM employees WHERE employee_code = $1 LIMIT 1`,
+      [employeeCode],
+    );
+    if (existingRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({
+        success: false,
+        message: 'Employee not found.',
+      });
+    }
+
+    const existing = existingRes.rows[0];
+    if (PROTECTED_ROLES.has(existing.role)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        success: false,
+        message: 'Super Admin and Admin accounts are protected and cannot be deactivated.',
+      });
+    }
+
+    const prevActivity = Array.isArray(existing.recent_activity) ? existing.recent_activity : [];
+    const nextActivity = [
+      {
+        id: `ea-${Date.now()}`,
+        title: `Account ${nextStatus === 'Active' ? 'activated' : 'deactivated'}`,
+        detail: 'Status updated by Super Admin',
+        timestamp: todayIso(),
+      },
+      ...prevActivity.slice(0, 9),
+    ];
+
+    const updatedRes = await client.query(
+      `UPDATE employees
+       SET status = $1,
+           recent_activity = $2::jsonb,
+           updated_at = NOW()
+       WHERE employee_code = $3
+       RETURNING *`,
+      [nextStatus, JSON.stringify(nextActivity), employeeCode],
+    );
+
+    if (existing.user_id) {
+      await client.query(
+        `UPDATE users SET "accountStatus" = $1 WHERE id = $2`,
+        [nextStatus, existing.user_id],
+      );
+    }
+
+    await client.query('COMMIT');
+
+    return res.status(200).json({
+      success: true,
+      message: `Employee status updated to ${nextStatus}.`,
+      employee: mapEmployeeRow(updatedRes.rows[0]),
+    });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('Update employee status error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update employee status.',
+    });
+  } finally {
+    client.release();
+  }
+};
+
+export const updateEmployeeRole = async (req, res) => {
+  const employeeCode = String(req.params.id || '').trim();
+  const nextRole = String(req.body?.role || '').trim();
+
+  if (!ALLOWED_OPERATIONAL_ROLES.has(nextRole)) {
+    return res.status(403).json({
+      success: false,
+      message: 'Operational role can only be changed between Employee and Team Lead.',
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const existingRes = await client.query(
+      `SELECT * FROM employees WHERE employee_code = $1 LIMIT 1`,
+      [employeeCode],
+    );
+    if (existingRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({
+        success: false,
+        message: 'Employee not found.',
+      });
+    }
+
+    const existing = existingRes.rows[0];
+    if (PROTECTED_ROLES.has(existing.role)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        success: false,
+        message: 'Super Admin and Admin accounts are protected and cannot be modified.',
+      });
+    }
+
+    const nextReportingManagerName =
+      nextRole === 'Team Lead'
+        ? 'Leadership'
+        : existing.reporting_manager_name === 'Leadership'
+          ? 'Team Lead'
+          : existing.reporting_manager_name;
+
+    const prevActivity = Array.isArray(existing.recent_activity) ? existing.recent_activity : [];
+    const nextActivity = [
+      {
+        id: `ea-${Date.now()}`,
+        title: `Role changed to ${nextRole}`,
+        detail: 'Operational role updated by Super Admin',
+        timestamp: todayIso(),
+      },
+      ...prevActivity.slice(0, 9),
+    ];
+
+    const updatedRes = await client.query(
+      `UPDATE employees
+       SET role = $1,
+           reporting_manager_name = $2,
+           recent_activity = $3::jsonb,
+           updated_at = NOW()
+       WHERE employee_code = $4
+       RETURNING *`,
+      [nextRole, nextReportingManagerName, JSON.stringify(nextActivity), employeeCode],
+    );
+
+    if (existing.user_id) {
+      await client.query(
+        `UPDATE users SET role = $1 WHERE id = $2`,
+        [toUserRole(nextRole), existing.user_id],
+      );
+    }
+
+    await client.query('COMMIT');
+
+    return res.status(200).json({
+      success: true,
+      message: `Employee role updated to ${nextRole}.`,
+      employee: mapEmployeeRow(updatedRes.rows[0]),
+    });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('Update employee role error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update employee role.',
+    });
+  } finally {
+    client.release();
+  }
+};

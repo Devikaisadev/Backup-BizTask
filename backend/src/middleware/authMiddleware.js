@@ -26,3 +26,14 @@ export const verifyToken = (req, res, next) => {
     });
   }
 };
+
+export const requireAdminOrSuperAdmin = (req, res, next) => {
+  const role = req.user?.role;
+  if (role !== 'super_admin' && role !== 'admin') {
+    return res.status(403).json({
+      success: false,
+      message: 'Only Super Admin or Admin can manage employees.',
+    });
+  }
+  next();
+};

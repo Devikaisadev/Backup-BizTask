@@ -10,7 +10,7 @@ const client = new pg.Pool({
 
 export const login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password, role: requestedRole } = req.body;
 
     if (!email || !password) {
       return res.status(400).json({
@@ -39,10 +39,10 @@ export const login = async (req, res) => {
       });
     }
 
-    if (user.role !== 'super_admin') {
+    if (requestedRole && user.role !== requestedRole) {
       return res.status(403).json({
         success: false,
-        message: 'Access denied.',
+        message: 'Access denied for the selected portal role.',
       });
     }
 
@@ -81,7 +81,7 @@ export const login = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Super Admin login successful.',
+      message: 'Login successful.',
       token,
       user: {
         id: user.id,

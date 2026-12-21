@@ -20,11 +20,20 @@ import {
   EMPLOYEE_DEPARTMENTS,
   INITIAL_EMPLOYEES,
 } from '../data/employeeManagementData';
+import {
+  createEmployee as createEmployeeApi,
+  updateEmployee as updateEmployeeApi,
+  updateEmployeeRole as updateEmployeeRoleApi,
+  updateEmployeeStatus as updateEmployeeStatusApi,
+} from '../services/employeeService';
 
 const PAGE_SIZE = 6;
 
 export default function EmployeeManagementPage({
   role,
+  authToken = '',
+  isLoadingEmployees = false,
+  employeesLoadError = '',
   employees: externalEmployees,
   onEmployeesChange,
   teams,
@@ -33,6 +42,7 @@ export default function EmployeeManagementPage({
   const [localEmployees, setLocalEmployees] = useState(INITIAL_EMPLOYEES);
   const employees = externalEmployees ?? localEmployees;
   const setEmployees = onEmployeesChange ?? setLocalEmployees;
+  const [isMutating, setIsMutating] = useState(false);
 
   // Search, Filters & Sort
   const [searchQuery, setSearchQuery] = useState('');
@@ -131,7 +141,9 @@ export default function EmployeeManagementPage({
     setPage(1);
   };
 
-  const handleSaveEmployee = (formData) => {
+  const handleSaveEmployee = async (formData) => {
+    if (isMutating) return;
+
     if (editingEmployee) {
       if (!canModifyEmployeeAccount(role, editingEmployee, 'edit')) {
         setFeedback({
@@ -140,6 +152,30 @@ export default function EmployeeManagementPage({
         });
         setIsFormOpen(false);
         setEditingEmployee(null);
+        return;
+      }
+
+      if (authToken) {
+        setIsMutating(true);
+        try {
+          const updated = await updateEmployeeApi(authToken, editingEmployee.id, formData);
+          setEmployees((prev) =>
+            prev.map((emp) => (emp.id === updated.id ? updated : emp)),
+          );
+          setFeedback({
+            type: 'success',
+            message: `${updated.id} (${updated.fullName}) updated successfully.`,
+          });
+          setIsFormOpen(false);
+          setEditingEmployee(null);
+        } catch (err) {
+          setFeedback({
+            type: 'error',
+            message: err.message || 'Failed to update employee.',
+          });
+        } finally {
+          setIsMutating(false);
+        }
         return;
       }
 
@@ -167,6 +203,28 @@ export default function EmployeeManagementPage({
         message: `${editingEmployee.id} (${formData.fullName}) updated successfully.`,
       });
     } else {
+      if (authToken) {
+        setIsMutating(true);
+        try {
+          const created = await createEmployeeApi(authToken, formData);
+          setEmployees((prev) => [created, ...prev]);
+          setFeedback({
+            type: 'success',
+            message: `${created.id} (${created.fullName}) added and saved to the database.`,
+          });
+          setIsFormOpen(false);
+          setEditingEmployee(null);
+        } catch (err) {
+          setFeedback({
+            type: 'error',
+            message: err.message || 'Failed to add employee.',
+          });
+        } finally {
+          setIsMutating(false);
+        }
+        return;
+      }
+
       const newEmployee = {
         ...formData,
         status: 'Active',
@@ -195,7 +253,7 @@ export default function EmployeeManagementPage({
       setEmployees((prev) => [newEmployee, ...prev]);
       setFeedback({
         type: 'success',
-        message: `${newEmployee.id} (${newEmployee.fullName}) created. Temporary credential generation & email delivery to ${newEmployee.email} requires backend integration.`,
+        message: `${newEmployee.id} (${newEmployee.fullName}) created.`,
       });
     }
 
@@ -203,7 +261,7 @@ export default function EmployeeManagementPage({
     setEditingEmployee(null);
   };
 
-  const handleConfirmStatusToggle = (employeeId, nextStatus) => {
+  const handleConfirmStatusToggle = async (employeeId, nextStatus) => {
     const target = employees.find((e) => e.id === employeeId);
     if (!canModifyEmployeeAccount(role, target, 'toggle-status')) {
       setFeedback({
@@ -211,6 +269,29 @@ export default function EmployeeManagementPage({
         message: 'Protected Super Admin / Admin accounts cannot be deactivated.',
       });
       setConfirmModal(null);
+      return;
+    }
+
+    if (authToken) {
+      setIsMutating(true);
+      try {
+        const updated = await updateEmployeeStatusApi(authToken, employeeId, nextStatus);
+        setEmployees((prev) =>
+          prev.map((emp) => (emp.id === updated.id ? updated : emp)),
+        );
+        setFeedback({
+          type: 'success',
+          message: `${updated.fullName} (${updated.id}) is now ${updated.status}.`,
+        });
+      } catch (err) {
+        setFeedback({
+          type: 'error',
+          message: err.message || 'Failed to update employee status.',
+        });
+      } finally {
+        setConfirmModal(null);
+        setIsMutating(false);
+      }
       return;
     }
 
@@ -240,7 +321,7 @@ export default function EmployeeManagementPage({
     });
   };
 
-  const handleConfirmRoleChange = (employeeId, nextRole) => {
+  const handleConfirmRoleChange = async (employeeId, nextRole) => {
     const target = employees.find((e) => e.id === employeeId);
     if (!canModifyEmployeeAccount(role, target, 'change-role')) {
       setFeedback({
@@ -248,6 +329,29 @@ export default function EmployeeManagementPage({
         message: 'Protected Super Admin / Admin accounts cannot be modified.',
       });
       setConfirmModal(null);
+      return;
+    }
+
+    if (authToken) {
+      setIsMutating(true);
+      try {
+        const updated = await updateEmployeeRoleApi(authToken, employeeId, nextRole);
+        setEmployees((prev) =>
+          prev.map((emp) => (emp.id === updated.id ? updated : emp)),
+        );
+        setFeedback({
+          type: 'success',
+          message: `${updated.fullName} (${updated.id}) role updated to ${updated.role}.`,
+        });
+      } catch (err) {
+        setFeedback({
+          type: 'error',
+          message: err.message || 'Failed to update employee role.',
+        });
+      } finally {
+        setConfirmModal(null);
+        setIsMutating(false);
+      }
       return;
     }
 
@@ -306,6 +410,25 @@ export default function EmployeeManagementPage({
           </button>
         )}
       </section>
+
+      {/* Load Error / Loading Banner */}
+      {employeesLoadError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#E6B8B8] bg-[#FBE4E4] px-4 py-2.5 text-[#8E2A2A]"
+        >
+          <p className="text-[12px] font-medium">{employeesLoadError}</p>
+        </div>
+      )}
+
+      {isLoadingEmployees && (
+        <div
+          role="status"
+          className="rounded-[14px] border border-[#E4E1E0] bg-white px-4 py-2.5 text-[12px] text-[#666662]"
+        >
+          Syncing employee directory from backend...
+        </div>
+      )}
 
       {/* Feedback Banner */}
       {feedback && (
