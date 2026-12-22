@@ -1,8 +1,10 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import EmployeeCheckInModal from '../components/attendance/EmployeeCheckInModal';
 import DashboardPanel from '../components/dashboard/DashboardPanel';
 import KpiCard from '../components/dashboard/KpiCard';
 import ProgressBar from '../components/dashboard/ProgressBar';
 import StatusBadge from '../components/dashboard/StatusBadge';
+import EmployeeAvatar from '../components/employees/EmployeeAvatar';
 import {
   IconArrowRight,
   IconAttendance,
@@ -11,6 +13,11 @@ import {
   IconReviews,
   IconTasks,
 } from '../components/icons/NavIcons';
+import {
+  checkInAttendance,
+  checkOutAttendance,
+} from '../services/attendanceService';
+import { fetchLeaderboard } from '../services/performanceService';
 import {
   ATTENDANCE_REFERENCE_TODAY,
   formatTime12hSimple,
@@ -64,17 +71,43 @@ function formatShortDate(dateStr) {
  */
 export default function EmployeeDashboard({
   user,
+  authToken = '',
+  serverToday = null,
   employees = [],
   tasks = [],
   meetings = [],
   attendanceRecords = {},
+  onAttendanceRecordsChange,
   searchQuery = '',
   onClearSearch,
   onNavigate,
 }) {
+  const effectiveToday = serverToday || ATTENDANCE_REFERENCE_TODAY;
   const employeeId = user?.linkedEmployeeId || 'EMP-1021';
   const employeeName = user?.name || 'Karan Nair';
   const firstName = employeeName.split(' ')[0] || 'Employee';
+  const [isCheckInOpen, setIsCheckInOpen] = useState(false);
+  const [attendanceNotice, setAttendanceNotice] = useState('');
+  const [leaderboardPeriod, setLeaderboardPeriod] = useState('monthly');
+  const [leaderboardData, setLeaderboardData] = useState([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+
+  useEffect(() => {
+    if (!authToken) return;
+    let cancelled = false;
+    setLeaderboardLoading(true);
+    fetchLeaderboard(authToken, leaderboardPeriod)
+      .then((res) => {
+        if (!cancelled) setLeaderboardData(res.leaderboard || []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLeaderboardLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, leaderboardPeriod]);
 
   const employeeRecord = useMemo(
     () =>
@@ -108,10 +141,10 @@ export default function EmployeeDashboard({
     () =>
       resolveAttendanceRecord(
         employeeRecord,
-        ATTENDANCE_REFERENCE_TODAY,
+        effectiveToday,
         attendanceRecords,
       ),
-    [employeeRecord, attendanceRecords],
+    [employeeRecord, effectiveToday, attendanceRecords],
   );
 
   const revisionRequests = useMemo(() => {
@@ -160,10 +193,82 @@ export default function EmployeeDashboard({
     return upcoming.filter((m) => m.title.toLowerCase().includes(normalizedQuery));
   }, [meetings, employeeId, employeeRecord.teamId, normalizedQuery]);
 
-  const attendanceActionLabel =
-    todayAttendance.checkIn && !todayAttendance.checkOut
-      ? 'Check Out'
-      : 'Check In / Attendance';
+  const isCheckedIn = Boolean(todayAttendance.checkIn);
+  const isCheckedOut = Boolean(todayAttendance.checkOut);
+  const isReportSubmitted = todayAttendance.reportStatus === 'Submitted';
+
+  const handleDashboardCheckInSubmit = async ({
+    workMode,
+    lat,
+    lng,
+    accuracyMeters,
+    selfieDataUrl,
+  }) => {
+    if (authToken) {
+      const res = await checkInAttendance(authToken, {
+        workMode,
+        lat,
+        lng,
+        accuracy: accuracyMeters,
+        selfieDataUrl,
+      });
+      const rec = res.record;
+      onAttendanceRecordsChange?.((prev) => ({
+        ...prev,
+        [`${rec.employeeId}_${rec.date}`]: {
+          ...rec,
+          key: `${rec.employeeId}_${rec.date}`,
+          photoStatus: rec.photoVerified ? 'available' : 'none',
+          reportStatus: rec.reportStatus || 'Pending',
+        },
+      }));
+      setIsCheckInOpen(false);
+      setAttendanceNotice(res.message || 'Checked in successfully.');
+      // Refresh leaderboard points after attendance check-in
+      fetchLeaderboard(authToken, leaderboardPeriod)
+        .then((lb) => setLeaderboardData(lb.leaderboard || []))
+        .catch(() => {});
+      return;
+    }
+    setIsCheckInOpen(false);
+    onNavigate('attendance');
+  };
+
+  const handleDashboardCheckOutClick = async () => {
+    if (!isCheckedIn || isCheckedOut) return;
+    if (!isReportSubmitted) {
+      onNavigate('daily-reports', { checkoutPrompt: true });
+      return;
+    }
+    if (authToken) {
+      try {
+        const res = await checkOutAttendance(authToken);
+        const rec = res.record;
+        onAttendanceRecordsChange?.((prev) => ({
+          ...prev,
+          [`${rec.employeeId}_${rec.date}`]: {
+            ...(prev[`${rec.employeeId}_${rec.date}`] || {}),
+            ...rec,
+            key: `${rec.employeeId}_${rec.date}`,
+          },
+        }));
+        setAttendanceNotice(res.message || 'Checked out successfully.');
+      } catch (err) {
+        if (err.code === 'DAILY_REPORT_REQUIRED') {
+          onNavigate('daily-reports', { checkoutPrompt: true });
+          return;
+        }
+        setAttendanceNotice(err.message || 'Check-out failed.');
+      }
+    } else {
+      onNavigate('attendance');
+    }
+  };
+
+  const topScoreMax = useMemo(
+    () => Math.max(10, ...leaderboardData.map((item) => item.totalPoints || 0)),
+    [leaderboardData],
+  );
 
   return (
     <div className="flex flex-col gap-[16px] min-w-0">
@@ -187,15 +292,51 @@ export default function EmployeeDashboard({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('attendance')}
-          className="inline-flex h-[38px] shrink-0 items-center justify-center gap-2 rounded-[24px] bg-[#292929] px-4 text-[12px] font-medium text-white hover:bg-[#3A3A3A] transition-colors cursor-pointer self-start sm:self-auto"
-        >
-          <IconAttendance className="w-[15px] h-[15px] text-[#F5D66F]" />
-          <span>{attendanceActionLabel}</span>
-        </button>
+        {!isCheckedIn ? (
+          <button
+            type="button"
+            onClick={() => setIsCheckInOpen(true)}
+            className="inline-flex h-[38px] shrink-0 items-center justify-center gap-2 rounded-[24px] bg-[#292929] px-4 text-[12px] font-medium text-white hover:bg-[#3A3A3A] transition-colors cursor-pointer self-start sm:self-auto"
+          >
+            <IconAttendance className="w-[15px] h-[15px] text-[#F5D66F]" />
+            <span>Check In</span>
+          </button>
+        ) : !isCheckedOut ? (
+          <button
+            type="button"
+            onClick={handleDashboardCheckOutClick}
+            className="inline-flex h-[38px] shrink-0 items-center justify-center gap-2 rounded-[24px] bg-[#292929] px-4 text-[12px] font-medium text-white hover:bg-[#3A3A3A] transition-colors cursor-pointer self-start sm:self-auto"
+          >
+            <IconAttendance className="w-[15px] h-[15px] text-[#F5D66F]" />
+            <span>Check Out</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onNavigate('attendance')}
+            className="inline-flex h-[38px] shrink-0 items-center justify-center gap-2 rounded-[24px] border border-[#E4E1E0] bg-white px-4 text-[12px] font-medium text-[#292929] hover:border-[#292929] transition-colors cursor-pointer self-start sm:self-auto"
+          >
+            <IconCheckCircle className="w-[15px] h-[15px] text-[#1F4A2E]" />
+            <span>Checked Out ({formatTime12hSimple(todayAttendance.checkOut)})</span>
+          </button>
+        )}
       </section>
+
+      {attendanceNotice && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[#D7CCB1] bg-[#E7DDC5]/65 px-4 py-2.5 text-[12px] text-[#292929]"
+        >
+          <span>{attendanceNotice}</span>
+          <button
+            type="button"
+            onClick={() => setAttendanceNotice('')}
+            className="text-[11px] font-semibold underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {normalizedQuery && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[#E4E1E0] bg-white px-4 py-2.5">
@@ -521,6 +662,108 @@ export default function EmployeeDashboard({
           </DashboardPanel>
         </div>
       </div>
+
+      {/* Top Performers Leaderboard & Chart */}
+      <DashboardPanel
+        title="Top Performers"
+        subtitle="Organization-wide performance points from attendance, work submissions, and task completions"
+        action={
+          <div className="inline-flex rounded-[12px] border border-[#E4E1E0] bg-[#F8F8F6] p-1">
+            {[
+              { id: 'daily', label: 'Daily' },
+              { id: 'weekly', label: 'Weekly' },
+              { id: 'monthly', label: 'Monthly' },
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setLeaderboardPeriod(p.id)}
+                className={`px-2.5 py-1 rounded-[8px] text-[11px] font-medium cursor-pointer transition-colors ${
+                  leaderboardPeriod === p.id
+                    ? 'bg-white text-[#292929] shadow-xs'
+                    : 'text-[#666662] hover:text-[#292929]'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        }
+      >
+        {leaderboardLoading ? (
+          <p className="py-6 text-center text-[12px] text-[#666662]">
+            Calculating organization performance rankings...
+          </p>
+        ) : leaderboardData.length === 0 ? (
+          <p className="py-6 text-center text-[12px] text-[#666662]">
+            No performance points recorded for this period yet.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {leaderboardData.slice(0, 8).map((entry) => {
+              const widthPct = Math.round(((entry.totalPoints || 0) / topScoreMax) * 100);
+              return (
+                <div
+                  key={entry.employeeId}
+                  className={`rounded-[14px] border p-3 ${
+                    entry.isCurrentUser
+                      ? 'border-[#292929] bg-[#F5D66F]/20'
+                      : 'border-[#E4E1E0] bg-[#F8F8F6]/60'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#292929] text-[11px] font-bold text-[#F5D66F]">
+                        #{entry.rank}
+                      </span>
+                      <EmployeeAvatar
+                        name={entry.fullName}
+                        initials={entry.initials}
+                        avatarUrl={entry.avatarUrl}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-[13px] font-semibold text-[#292929]">
+                          {entry.fullName}{' '}
+                          {entry.isCurrentUser && (
+                            <span className="ml-1 text-[11px] font-medium text-[#666662]">(You)</span>
+                          )}
+                        </p>
+                        <p className="truncate text-[11px] text-[#666662]">
+                          {entry.designation} · {entry.department}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right">
+                      <p className="text-[14px] font-bold text-[#292929]">
+                        {entry.totalPoints} pts
+                      </p>
+                      <p className="text-[10px] text-[#666662]">
+                        Att {entry.attendancePoints} · Sub {entry.submissionPoints} · Task {entry.taskPoints}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-2 h-2 w-full rounded-full bg-[#E4E1E0] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#292929] transition-all duration-300"
+                      style={{ width: `${Math.max(4, widthPct)}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </DashboardPanel>
+
+      <EmployeeCheckInModal
+        isOpen={isCheckInOpen}
+        employee={employeeRecord}
+        dateLabel={formatShortDate(effectiveToday)}
+        onClose={() => setIsCheckInOpen(false)}
+        onSubmitCheckIn={handleDashboardCheckInSubmit}
+      />
     </div>
   );
 }

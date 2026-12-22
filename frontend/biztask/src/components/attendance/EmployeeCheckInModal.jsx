@@ -42,6 +42,8 @@ function EmployeeCheckInModalContent({
   const [gpsStatus, setGpsStatus] = useState('idle'); // 'idle' | 'requesting' | 'captured' | 'denied' | 'unavailable' | 'error'
   const [gpsError, setGpsError] = useState('');
   const [gpsSummary, setGpsSummary] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
@@ -149,6 +151,8 @@ function EmployeeCheckInModalContent({
       (pos) => {
         const accuracy = Math.round(pos.coords?.accuracy || 0);
         setGpsSummary({
+          lat: pos.coords?.latitude,
+          lng: pos.coords?.longitude,
           accuracyMeters: accuracy,
           capturedAt: new Date().toLocaleTimeString('en-US', {
             hour: '2-digit',
@@ -176,15 +180,26 @@ function EmployeeCheckInModalContent({
     );
   };
 
-  const canConfirm = cameraStatus === 'captured' && gpsStatus === 'captured';
+  const canConfirm = cameraStatus === 'captured' && gpsStatus === 'captured' && !submitting;
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
     if (!canConfirm) return;
-    stopCameraStream();
-    onSubmitCheckIn({
-      workMode,
-      accuracyMeters: gpsSummary?.accuracyMeters || 0,
-    });
+    setSubmitError('');
+    setSubmitting(true);
+    try {
+      await onSubmitCheckIn({
+        workMode,
+        lat: gpsSummary?.lat,
+        lng: gpsSummary?.lng,
+        accuracyMeters: gpsSummary?.accuracyMeters || 0,
+        selfieDataUrl: capturedPhotoUrl,
+      });
+      stopCameraStream();
+    } catch (err) {
+      setSubmitError(err?.message || 'Check-in failed. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -368,10 +383,16 @@ function EmployeeCheckInModalContent({
             </button>
           </section>
 
+          {submitError && (
+            <p role="alert" className="rounded-[10px] border border-[#E6B8B8] bg-[#FBE4E4] px-3 py-2 text-[11px] font-medium text-[#8E2A2A]">
+              {submitError}
+            </p>
+          )}
+
           <p className="flex items-start gap-1.5 text-[11px] text-[#666662]">
             <IconLock className="w-[13px] h-[13px] mt-0.5 shrink-0" />
             <span>
-              Frontend demonstration: backend API confirmation is required to permanently record attendance. Photos auto-delete after 24 hours.
+              Your selfie and GPS/network verification are validated by the server. Selfies are automatically deleted after 24 hours.
             </span>
           </p>
         </div>
@@ -393,7 +414,7 @@ function EmployeeCheckInModalContent({
             onClick={handleConfirm}
             className="h-[36px] rounded-[24px] bg-[#292929] px-5 text-[12px] font-medium text-white hover:bg-[#3A3A3A] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
           >
-            Submit Check-In (Demo)
+            {submitting ? 'Verifying...' : 'Submit Check-In'}
           </button>
         </footer>
       </div>

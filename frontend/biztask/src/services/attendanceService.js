@@ -1,0 +1,96 @@
+const API_BASE_URL = 'http://localhost:5000/api';
+
+const parseJsonSafe = async (response) => {
+  try {
+    return await response.json();
+  } catch {
+    return {};
+  }
+};
+
+const headers = (token, json = false) => ({
+  ...(json ? { 'Content-Type': 'application/json' } : {}),
+  Authorization: `Bearer ${token}`,
+});
+
+export const fetchMyAttendance = async (token) => {
+  const res = await fetch(`${API_BASE_URL}/attendance/me`, {
+    headers: headers(token),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.message || 'Failed to load attendance.');
+  }
+  return data;
+};
+
+export const checkInAttendance = async (token, payload) => {
+  const res = await fetch(`${API_BASE_URL}/attendance/check-in`, {
+    method: 'POST',
+    headers: headers(token, true),
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.message || 'Check-in failed.');
+  }
+  return data;
+};
+
+export const checkOutAttendance = async (token) => {
+  const res = await fetch(`${API_BASE_URL}/attendance/check-out`, {
+    method: 'POST',
+    headers: headers(token, true),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data.success) {
+    const err = new Error(data.message || 'Check-out failed.');
+    err.code = data.code;
+    throw err;
+  }
+  return data;
+};
+
+export const fetchAuthorizedAttendance = async (token, { date, employeeId } = {}) => {
+  const params = new URLSearchParams();
+  if (date) params.set('date', date);
+  if (employeeId) params.set('employeeId', employeeId);
+  const qs = params.toString();
+  const res = await fetch(`${API_BASE_URL}/attendance${qs ? `?${qs}` : ''}`, {
+    headers: headers(token),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.message || 'Failed to load attendance records.');
+  }
+  return data;
+};
+
+export const submitLeaveRequest = async (token, payload) => {
+  const res = await fetch(`${API_BASE_URL}/attendance/leave-requests`, {
+    method: 'POST',
+    headers: headers(token, true),
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.message || 'Failed to submit leave/WFH request.');
+  }
+  return data.request;
+};
+
+export const reviewLeaveRequest = async (token, requestId, payload) => {
+  const res = await fetch(
+    `${API_BASE_URL}/attendance/leave-requests/${encodeURIComponent(requestId)}`,
+    {
+      method: 'PATCH',
+      headers: headers(token, true),
+      body: JSON.stringify(payload),
+    },
+  );
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.message || 'Failed to update leave/WFH request.');
+  }
+  return data.request;
+};

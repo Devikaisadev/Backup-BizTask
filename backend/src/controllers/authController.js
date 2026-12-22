@@ -19,10 +19,14 @@ export const login = async (req, res) => {
 
 
     const result = await client.query(
-      `SELECT id, "fullName", email, "passwordHash",
-              role, "accountStatus", "mustChangePassword"
-       FROM users
-       WHERE LOWER(email) = LOWER($1)
+      `SELECT u.id, u."fullName", u.email, u."contactNumber", u."passwordHash",
+              u.role, u."accountStatus", u."mustChangePassword",
+              e.employee_code AS "linkedEmployeeId",
+              e.department, e.team_id AS "teamId", e.team_name AS "teamName",
+              e.designation, e.avatar_url AS "avatarUrl", e.initials
+       FROM users u
+       LEFT JOIN employees e ON e.user_id = u.id OR LOWER(e.email) = LOWER(u.email)
+       WHERE LOWER(u.email) = LOWER($1)
        LIMIT 1`,
       [email.trim()]
     );
@@ -82,8 +86,16 @@ export const login = async (req, res) => {
         id: user.id,
         fullName: user.fullName,
         email: user.email,
+        contactNumber: user.contactNumber || '',
         role: user.role,
         mustChangePassword: user.mustChangePassword,
+        linkedEmployeeId: user.linkedEmployeeId || null,
+        department: user.department || '',
+        teamId: user.teamId || '',
+        teamName: user.teamName || '',
+        designation: user.designation || '',
+        avatarUrl: user.avatarUrl || null,
+        initials: user.initials || null,
       },
     });
 
@@ -99,11 +111,36 @@ export const login = async (req, res) => {
 
 export const getCurrentUser = async (req, res) => {
   try {
-    const result = await client.query(`SELECT id, "fullName", email, role, "accountStatus", "mustChangePassword"
-      FROM users WHERE id=$1 LIMIT 1`, [req.user.id]);
+    const result = await client.query(
+      `SELECT u.id, u."fullName", u.email, u."contactNumber", u.role, u."accountStatus", u."mustChangePassword",
+              e.employee_code AS "linkedEmployeeId",
+              e.department, e.team_id AS "teamId", e.team_name AS "teamName",
+              e.designation, e.avatar_url AS "avatarUrl", e.initials
+       FROM users u
+       LEFT JOIN employees e ON e.user_id = u.id OR LOWER(e.email) = LOWER(u.email)
+       WHERE u.id=$1 LIMIT 1`,
+      [req.user.id],
+    );
     const user = result.rows[0];
     if (!user || user.accountStatus !== 'Active') return res.status(401).json({ success: false, message: 'Session is no longer valid.' });
-    return res.json({ success: true, user: { id: user.id, fullName: user.fullName, email: user.email, role: user.role, mustChangePassword: user.mustChangePassword } });
+    return res.json({
+      success: true,
+      user: {
+        id: user.id,
+        fullName: user.fullName,
+        email: user.email,
+        contactNumber: user.contactNumber || '',
+        role: user.role,
+        mustChangePassword: user.mustChangePassword,
+        linkedEmployeeId: user.linkedEmployeeId || null,
+        department: user.department || '',
+        teamId: user.teamId || '',
+        teamName: user.teamName || '',
+        designation: user.designation || '',
+        avatarUrl: user.avatarUrl || null,
+        initials: user.initials || null,
+      },
+    });
   } catch (error) {
     console.error('Get current user error:', error.message);
     return res.status(500).json({ success: false, message: 'Unable to verify the current session.' });

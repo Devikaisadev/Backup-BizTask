@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import KpiCard from '../components/dashboard/KpiCard';
 import StatusBadge from '../components/dashboard/StatusBadge';
 import {
@@ -20,6 +20,10 @@ import {
 } from '../data/attendanceData';
 import { buildDailyWorkReports } from '../data/reviewsReportsData';
 import { getPersonalTasksForUser } from '../data/taskManagementData';
+import {
+  fetchMyDailyReports,
+  submitDailyReport as submitDailyReportApi,
+} from '../services/dailyReportService';
 
 function formatFileSize(bytes) {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`;
@@ -39,6 +43,9 @@ function getCurrentTimeHHMM() {
  */
 export default function EmployeeDailyReportPage({
   user,
+  authToken = '',
+  serverToday = null,
+  checkoutPromptNotice = '',
   employees = [],
   tasks = [],
   attendanceRecords = {},
@@ -48,6 +55,7 @@ export default function EmployeeDailyReportPage({
   onNavigate,
   onLogActivity,
 }) {
+  const effectiveToday = serverToday || ATTENDANCE_REFERENCE_TODAY;
   const employeeId = user?.linkedEmployeeId || 'EMP-1021';
   const employeeName = user?.name || 'Karan Nair';
 
@@ -68,7 +76,7 @@ export default function EmployeeDailyReportPage({
     [tasks, employeeName],
   );
 
-  const [reportDate, setReportDate] = useState(ATTENDANCE_REFERENCE_TODAY);
+  const [reportDate, setReportDate] = useState(effectiveToday);
   const [selectedTaskIds, setSelectedTaskIds] = useState(() =>
     personalTasks.filter((t) => t.status !== 'Pending').slice(0, 2).map((t) => t.id),
   );
@@ -80,17 +88,43 @@ export default function EmployeeDailyReportPage({
   const [attachments, setAttachments] = useState([]);
   const [draftsByDate, setDraftsByDate] = useState({});
   const [errors, setErrors] = useState({});
-  const [notice, setNotice] = useState(null);
+  const [notice, setNotice] = useState(checkoutPromptNotice || null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedHistoryReport, setSelectedHistoryReport] = useState(null);
+
+  useEffect(() => {
+    if (serverToday) setReportDate(serverToday);
+  }, [serverToday]);
+
+  useEffect(() => {
+    if (!authToken) return;
+    let cancelled = false;
+    fetchMyDailyReports(authToken)
+      .then((reports) => {
+        if (cancelled) return;
+        reports.forEach((rep) => {
+          const key = `${rep.employeeId}_${rep.reportDate}`;
+          onSaveSubmittedReport?.(key, {
+            ...rep,
+            submissionTime: rep.submittedAt ? rep.submittedAt.slice(11, 16) : '18:00',
+            reportStatus: rep.status || 'Submitted',
+          });
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken]);
 
   const todayAttRecord = useMemo(
     () =>
       resolveAttendanceRecord(
         employeeObj,
-        ATTENDANCE_REFERENCE_TODAY,
+        effectiveToday,
         attendanceRecords,
       ),
-    [employeeObj, attendanceRecords],
+    [employeeObj, effectiveToday, attendanceRecords],
   );
 
   const selectedDateKey = `${employeeId}_${reportDate}`;
@@ -155,8 +189,9 @@ export default function EmployeeDailyReportPage({
     );
   };
 
-  const handleSubmitReport = (e) => {
+  const handleSubmitReport = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
     const nextErrors = {};
     const activityLines = completedActivitiesText
       .split('\n')
@@ -185,7 +220,7 @@ export default function EmployeeDailyReportPage({
       ...activityLines,
     ];
 
-    const reportRecord = {
+    let reportRecord = {
       id: `DR-${employeeId}-${reportDate}`,
       employeeId,
       employeeName,
@@ -212,6 +247,34 @@ export default function EmployeeDailyReportPage({
       leadNotes: '',
       checkoutBlockedNote: 'Daily report submitted; manual checkout permitted.',
     };
+
+    if (authToken) {
+      setIsSubmitting(true);
+      try {
+        const res = await submitDailyReportApi(authToken, {
+          reportDate,
+          completedTasks: linkedTasks.map((t) => ({ id: t.id, title: t.title, status: t.status })),
+          completedActivities: activities,
+          workInProgress: workInProgress.trim(),
+          progressUpdates: progressUpdates.trim(),
+          challenges: challenges.trim(),
+          additionalNotes: additionalNotes.trim(),
+          attachments,
+        });
+        if (res?.report) {
+          reportRecord = {
+            ...reportRecord,
+            id: res.report.id,
+          };
+        }
+      } catch (err) {
+        setErrors({ submit: err.message || 'Failed to submit Daily Work Report.' });
+        setIsSubmitting(false);
+        return;
+      } finally {
+        setIsSubmitting(false);
+      }
+    }
 
     onSaveSubmittedReport?.(selectedDateKey, reportRecord);
 

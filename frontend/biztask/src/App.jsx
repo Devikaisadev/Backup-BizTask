@@ -88,6 +88,7 @@ import { fetchClientRecords, saveClientRecord } from './services/clientService';
 import { fetchLeads } from './services/leadService';
 import { fetchMeetings } from './services/meetingService';
 import { fetchContentItems } from './services/contentService';
+import { fetchAuthorizedAttendance, fetchMyAttendance } from './services/attendanceService';
 import { fetchTasks } from './services/taskService';
 import { deleteNotification as deleteNotificationApi, fetchMySettings, fetchNotifications, fetchUnreadNotificationCount, mapNotification, markNotificationsRead, saveMySettings, updateNotificationRead } from './services/settingsNotificationService';
 import MeetingsPage from './pages/MeetingsPage';
@@ -482,7 +483,48 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   const [sharedAttendanceRecords, setSharedAttendanceRecords] = useState(() =>
     buildInitialAttendanceRecords(INITIAL_EMPLOYEES),
   );
+  const [serverToday, setServerToday] = useState(null);
+  const [checkoutPromptNotice, setCheckoutPromptNotice] = useState('');
   const [sharedLeaveRequests, setSharedLeaveRequests] = useState(INITIAL_LEAVE_WFH_REQUESTS);
+
+  useEffect(() => {
+    const token = backendSession?.token;
+    if (!token) return;
+
+    let cancelled = false;
+    const isEmployee = activeRole === PORTAL_ROLES.EMPLOYEE;
+    const loader = isEmployee
+      ? fetchMyAttendance(token)
+      : ['super_admin', 'admin', 'team_lead'].includes(activeRole)
+        ? fetchAuthorizedAttendance(token)
+        : null;
+
+    if (!loader) return;
+
+    loader
+      .then((res) => {
+        if (cancelled) return;
+        if (res.serverDate) setServerToday(res.serverDate);
+        if (Array.isArray(res.records)) {
+          setSharedAttendanceRecords((prev) => {
+            const next = { ...prev };
+            res.records.forEach((rec) => {
+              const key = `${rec.employeeId}_${rec.date}`;
+              next[key] = { ...(next[key] || {}), ...rec, key };
+            });
+            return next;
+          });
+        }
+        if (Array.isArray(res.leaveRequests)) {
+          setSharedLeaveRequests(res.leaveRequests);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [backendSession?.token, activeRole]);
   const [sharedInvoices, setSharedInvoices] = useState(INITIAL_INVOICES);
   useEffect(() => {
     const token = backendSession?.token;
@@ -850,6 +892,11 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
       }
     }
     setActiveItemId(resolvedTargetId);
+    setCheckoutPromptNotice(
+      resolvedTargetId === 'daily-reports' && options.checkoutPrompt
+        ? 'Please submit your Daily Work Report before checking out.'
+        : '',
+    );
     setRouteGuardNotice(false);
     setOpenTaskCreateSignal(Boolean(resolvedTargetId === 'tasks' && options.openCreate));
     setOpenTaskIdSignal(
@@ -1371,10 +1418,13 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
         !isProfileView && activeItem.id === 'dashboard' ? (
           <EmployeeDashboard
             user={currentUser}
+            authToken={backendSession?.token || ''}
+            serverToday={serverToday}
             employees={sharedEmployees}
             tasks={sharedTasks}
             meetings={sharedMeetings}
             attendanceRecords={sharedAttendanceRecords}
+            onAttendanceRecordsChange={setSharedAttendanceRecords}
             searchQuery={searchQuery}
             onClearSearch={() => setSearchQuery('')}
             onNavigate={navigateTo}
@@ -1382,6 +1432,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
         ) : !isProfileView && activeItem.id === 'my-tasks' ? (
           <MyTasksPage
             user={currentUser}
+            authToken={backendSession?.token || ''}
             tasks={sharedTasks}
             onTasksChange={setSharedTasks}
             onLogActivity={appendDemoActivity}
@@ -1389,6 +1440,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
         ) : !isProfileView && activeItem.id === 'task-submissions' ? (
           <EmployeeSubmissionsPage
             user={currentUser}
+            authToken={backendSession?.token || ''}
             employees={sharedEmployees}
             tasks={sharedTasks}
             onTasksChange={setSharedTasks}
@@ -1414,6 +1466,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             key={employeeAttendanceTab}
             initialTab={employeeAttendanceTab}
             user={currentUser}
+            authToken={backendSession?.token || ''}
+            serverToday={serverToday}
             employees={sharedEmployees}
             attendanceRecords={sharedAttendanceRecords}
             leaveRequests={sharedLeaveRequests}
@@ -1440,6 +1494,9 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
         ) : !isProfileView && activeItem.id === 'daily-reports' ? (
           <EmployeeDailyReportPage
             user={currentUser}
+            authToken={backendSession?.token || ''}
+            serverToday={serverToday}
+            checkoutPromptNotice={checkoutPromptNotice}
             employees={sharedEmployees}
             tasks={sharedTasks}
             attendanceRecords={sharedAttendanceRecords}
@@ -1484,6 +1541,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
         ) : !isProfileView && activeItem.id === 'teams' ? (
           <EmployeeMyTeamPage
             user={currentUser}
+            authToken={backendSession?.token || ''}
             teams={sharedTeams}
             employees={sharedEmployees}
           />
@@ -1828,6 +1886,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
         ) : !isProfileView && activeItem.id === 'teams' ? (
           <EmployeeMyTeamPage
             user={currentUser}
+            authToken={backendSession?.token || ''}
             teams={sharedTeams}
             employees={sharedEmployees}
           />

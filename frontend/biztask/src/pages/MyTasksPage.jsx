@@ -10,11 +10,18 @@ import {
   IconFilter,
   IconKanban,
   IconList,
+  IconPlus,
   IconSearch,
   IconTasks,
 } from '../components/icons/NavIcons';
 import PersonalTaskDetailsDrawer from '../components/myTasks/PersonalTaskDetailsDrawer';
+import PersonalTaskFormModal from '../components/myTasks/PersonalTaskFormModal';
 import PersonalWorkSubmissionModal from '../components/myTasks/PersonalWorkSubmissionModal';
+import {
+  createTask as createTaskApi,
+  deleteTask as deleteTaskApi,
+  updateTask as updateTaskApi,
+} from '../services/taskService';
 import { buildSubmissionVersions } from '../data/reviewsReportsData';
 import {
   canSelfApprovePersonalTask,
@@ -75,6 +82,7 @@ function formatNowLabel() {
  */
 export default function MyTasksPage({
   user,
+  authToken = '',
   tasks = [],
   initialTaskId = null,
   onTasksChange,
@@ -83,6 +91,7 @@ export default function MyTasksPage({
   const currentAssignee = user?.name || 'Riya Kulkarni';
 
   const [activeTab, setActiveTab] = useState('all'); // 'all' | 'today' | 'upcoming' | 'overdue'
+  const [scopeFilter, setScopeFilter] = useState('all'); // 'all' | 'assigned' | 'personal'
   const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'list'
   const [searchQuery, setSearchQuery] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('all');
@@ -94,9 +103,12 @@ export default function MyTasksPage({
 
   const [selectedTaskId, setSelectedTaskId] = useState(initialTaskId);
   const [submissionTask, setSubmissionTask] = useState(null);
+  const [isPersonalFormOpen, setIsPersonalFormOpen] = useState(false);
+  const [editingPersonalTask, setEditingPersonalTask] = useState(null);
+  const [isSavingPersonal, setIsSavingPersonal] = useState(false);
   const [feedbackBanner, setFeedbackBanner] = useState(null);
 
-  // Strictly personally assigned tasks — never includes delegated team member tasks
+  // Strictly personally assigned tasks + employee's private personal tasks
   const personalTasks = useMemo(
     () => getPersonalTasksForUser(tasks, currentAssignee),
     [tasks, currentAssignee],
@@ -153,6 +165,8 @@ export default function MyTasksPage({
         if (!isTaskOverdue(task)) return false;
       }
 
+      if (scopeFilter === 'assigned' && task.isPersonal) return false;
+      if (scopeFilter === 'personal' && !task.isPersonal) return false;
       if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
       if (projectFilter !== 'all' && task.projectId !== projectFilter) return false;
       if (statusFilter !== 'all' && task.status !== statusFilter) return false;
@@ -202,6 +216,7 @@ export default function MyTasksPage({
   }, [
     personalTasks,
     activeTab,
+    scopeFilter,
     searchQuery,
     priorityFilter,
     projectFilter,
@@ -232,31 +247,46 @@ export default function MyTasksPage({
   };
 
   // Start Task: Pending -> In Progress
-  const handleStartTask = (task) => {
+  const handleStartTask = async (task) => {
     if (!task || task.status !== 'Pending') return;
     const nowLabel = formatNowLabel();
     const currentProg = getDefaultTaskProgress(task);
     const nextProg = currentProg === 0 ? 15 : currentProg;
+    const nextTimeline = [
+      ...(task.timeline || []),
+      {
+        id: `tl-${Date.now()}`,
+        text: `${currentAssignee} started task (moved from Pending to In Progress).`,
+        timestamp: nowLabel,
+      },
+    ];
 
-    onTasksChange((prev) =>
-      prev.map((item) =>
-        item.id === task.id
-          ? {
-              ...item,
-              status: 'In Progress',
-              progress: nextProg,
-              timeline: [
-                ...(item.timeline || []),
-                {
-                  id: `tl-${Date.now()}`,
-                  text: `${currentAssignee} started task (moved from Pending to In Progress).`,
-                  timestamp: nowLabel,
-                },
-              ],
-            }
-          : item,
-      ),
-    );
+    if (authToken) {
+      try {
+        const updated = await updateTaskApi(authToken, task.id, {
+          status: 'In Progress',
+          progress: nextProg,
+          timeline: nextTimeline,
+        });
+        onTasksChange((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      } catch (err) {
+        setFeedbackBanner({ type: 'error', message: err.message || 'Unable to start task.' });
+        return;
+      }
+    } else {
+      onTasksChange((prev) =>
+        prev.map((item) =>
+          item.id === task.id
+            ? {
+                ...item,
+                status: 'In Progress',
+                progress: nextProg,
+                timeline: nextTimeline,
+              }
+            : item,
+        ),
+      );
+    }
     onLogActivity?.({
       module: 'Task Management',
       moduleRouteId: 'tasks',
@@ -274,31 +304,171 @@ export default function MyTasksPage({
   };
 
   // Update Progress without bypassing required submission & review
-  const handleUpdateProgress = (taskId, nextProgress) => {
+  const handleUpdateProgress = async (taskId, nextProgress) => {
     const safeVal = Math.min(95, Math.max(0, Math.round(nextProgress)));
     const nowLabel = formatNowLabel();
+    const target = personalTasks.find((t) => t.id === taskId);
+    const nextTimeline = [
+      ...(target?.timeline || []),
+      {
+        id: `tl-${Date.now()}`,
+        text: `${currentAssignee} updated work progress to ${safeVal}%.`,
+        timestamp: nowLabel,
+      },
+    ];
+
+    if (authToken) {
+      try {
+        const updated = await updateTaskApi(authToken, taskId, {
+          progress: safeVal,
+          timeline: nextTimeline,
+        });
+        onTasksChange((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      } catch (err) {
+        setFeedbackBanner({ type: 'error', message: err.message || 'Unable to update progress.' });
+      }
+      return;
+    }
+
     onTasksChange((prev) =>
       prev.map((item) =>
         item.id === taskId
           ? {
               ...item,
               progress: safeVal,
-              timeline: [
-                ...(item.timeline || []),
-                {
-                  id: `tl-${Date.now()}`,
-                  text: `${currentAssignee} updated work progress to ${safeVal}%.`,
-                  timestamp: nowLabel,
-                },
-              ],
+              timeline: nextTimeline,
             }
           : item,
       ),
     );
   };
 
+  const handleSavePersonalTask = async (formData) => {
+    if (isSavingPersonal) return;
+    setIsSavingPersonal(true);
+    const nowLabel = formatNowLabel();
+    try {
+      if (editingPersonalTask) {
+        const nextTimeline = [
+          ...(editingPersonalTask.timeline || []),
+          {
+            id: `tl-${Date.now()}`,
+            text: `Personal task updated by ${currentAssignee}.`,
+            timestamp: nowLabel,
+          },
+        ];
+        if (authToken) {
+          const updated = await updateTaskApi(authToken, editingPersonalTask.id, {
+            ...formData,
+            timeline: nextTimeline,
+          });
+          onTasksChange((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        } else {
+          onTasksChange((prev) =>
+            prev.map((t) =>
+              t.id === editingPersonalTask.id ? { ...t, ...formData, timeline: nextTimeline } : t,
+            ),
+          );
+        }
+        setFeedbackBanner({ type: 'success', message: `${editingPersonalTask.id} updated.` });
+      } else {
+        const initialTimeline = [
+          {
+            id: `tl-${Date.now()}`,
+            text: `Personal task created by ${currentAssignee}.`,
+            timestamp: nowLabel,
+          },
+        ];
+        if (authToken) {
+          const created = await createTaskApi(authToken, {
+            ...formData,
+            isPersonal: true,
+            department: formData.category || 'Personal',
+            assignedEmployee: currentAssignee,
+            status: 'Pending',
+            progress: 0,
+            timeline: initialTimeline,
+          });
+          onTasksChange((prev) => [created, ...prev]);
+          setFeedbackBanner({ type: 'success', message: `${created.id} added to your personal tasks.` });
+        } else {
+          const newTask = {
+            id: `PT-${Date.now().toString().slice(-4)}`,
+            ...formData,
+            isPersonal: true,
+            department: formData.category || 'Personal',
+            assignedEmployee: currentAssignee,
+            status: 'Pending',
+            progress: 0,
+            deliverables: [],
+            reviewHistory: [],
+            timeline: initialTimeline,
+            createdAt: new Date().toISOString(),
+          };
+          onTasksChange((prev) => [newTask, ...prev]);
+          setFeedbackBanner({ type: 'success', message: `${newTask.id} added to your personal tasks.` });
+        }
+      }
+      setIsPersonalFormOpen(false);
+      setEditingPersonalTask(null);
+    } catch (err) {
+      setFeedbackBanner({ type: 'error', message: err.message || 'Failed to save personal task.' });
+    } finally {
+      setIsSavingPersonal(false);
+    }
+  };
+
+  const handleTogglePersonalStatus = async (task) => {
+    if (!task?.isPersonal) return;
+    const nextStatus = task.status === 'Completed' ? 'In Progress' : 'Completed';
+    const nextProgress = nextStatus === 'Completed' ? 100 : 50;
+    const nextTimeline = [
+      ...(task.timeline || []),
+      {
+        id: `tl-${Date.now()}`,
+        text: `Personal task marked as ${nextStatus}.`,
+        timestamp: formatNowLabel(),
+      },
+    ];
+    try {
+      if (authToken) {
+        const updated = await updateTaskApi(authToken, task.id, {
+          status: nextStatus,
+          progress: nextProgress,
+          timeline: nextTimeline,
+        });
+        onTasksChange((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      } else {
+        onTasksChange((prev) =>
+          prev.map((t) =>
+            t.id === task.id
+              ? { ...t, status: nextStatus, progress: nextProgress, timeline: nextTimeline }
+              : t,
+          ),
+        );
+      }
+      setFeedbackBanner({ type: 'success', message: `${task.id} marked ${nextStatus}.` });
+    } catch (err) {
+      setFeedbackBanner({ type: 'error', message: err.message || 'Failed to update task status.' });
+    }
+  };
+
+  const handleDeletePersonalTask = async (task) => {
+    if (!task?.isPersonal) return;
+    try {
+      if (authToken) {
+        await deleteTaskApi(authToken, task.id);
+      }
+      onTasksChange((prev) => prev.filter((t) => t.id !== task.id));
+      if (selectedTaskId === task.id) setSelectedTaskId(null);
+      setFeedbackBanner({ type: 'success', message: `${task.id} deleted.` });
+    } catch (err) {
+      setFeedbackBanner({ type: 'error', message: err.message || 'Failed to delete personal task.' });
+    }
+  };
+
   // Submit / Resubmit Work -> status becomes 'Submitted' (cannot self-approve!)
-  const handleSubmitWork = (task, payload) => {
+  const handleSubmitWork = async (task, payload) => {
     if (!task) return;
     if (canSelfApprovePersonalTask(task, currentAssignee)) {
       return;
@@ -315,53 +485,71 @@ export default function MyTasksPage({
       size: payload.attachedFile?.size || null,
       link: payload.deliverableLink || null,
       submittedBy: currentAssignee,
-      date: 'Dec 18, 2026',
+      date: new Date().toISOString().slice(0, 10),
       completedWorkDescription: payload.completedWorkDescription,
       submissionNotes: payload.submissionNotes,
     };
 
-    const nextVersionRecord = {
-      id: `subv-${Date.now()}`,
-      versionNumber: nextVersionNumber,
-      versionLabel,
-      employeeName: currentAssignee,
-      submittedAt: nowLabel,
-      submittedDate: MOCK_REFERENCE_TODAY,
-      submissionNotes: payload.submissionNotes || payload.completedWorkDescription || 'Deliverable uploaded.',
-      completedWorkDescription: payload.completedWorkDescription || '',
-      deliverables: [newDeliverable],
-      outcome: 'Submitted',
-      reviewer: task.assignedBy || 'Super Admin / Admin',
-      reviewedAt: null,
-      feedback: '',
-    };
+    const nextTimeline = [
+      ...(task.timeline || []),
+      {
+        id: `tl-${Date.now()}`,
+        text: `${currentAssignee} ${payload.isResubmit ? `resubmitted (${versionLabel})` : `submitted (${versionLabel})`} "${deliverableName}" for authorized review.`,
+        timestamp: nowLabel,
+      },
+    ];
+    const nextDeliverables = [...(task.deliverables || []), newDeliverable];
 
-    onTasksChange((prev) =>
-      prev.map((item) => {
-        if (item.id !== task.id) return item;
-        const baseVersions =
-          Array.isArray(item.submissionVersions) && item.submissionVersions.length > 0
-            ? item.submissionVersions
-            : item.deliverables?.length
-              ? buildSubmissionVersions(item)
-              : [];
-        return {
-          ...item,
+    if (authToken) {
+      try {
+        const updated = await updateTaskApi(authToken, task.id, {
           status: 'Submitted',
           progress: 100,
-          deliverables: [...(item.deliverables || []), newDeliverable],
-          submissionVersions: [...baseVersions, nextVersionRecord],
-          timeline: [
-            ...(item.timeline || []),
-            {
-              id: `tl-${Date.now()}`,
-              text: `${currentAssignee} ${payload.isResubmit ? `resubmitted (${versionLabel})` : `submitted (${versionLabel})`} "${deliverableName}" for authorized review.`,
-              timestamp: nowLabel,
-            },
-          ],
-        };
-      }),
-    );
+          deliverables: nextDeliverables,
+          timeline: nextTimeline,
+        });
+        onTasksChange((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      } catch (err) {
+        setFeedbackBanner({ type: 'error', message: err.message || 'Failed to submit work.' });
+        return;
+      }
+    } else {
+      const nextVersionRecord = {
+        id: `subv-${Date.now()}`,
+        versionNumber: nextVersionNumber,
+        versionLabel,
+        employeeName: currentAssignee,
+        submittedAt: nowLabel,
+        submittedDate: MOCK_REFERENCE_TODAY,
+        submissionNotes: payload.submissionNotes || payload.completedWorkDescription || 'Deliverable uploaded.',
+        completedWorkDescription: payload.completedWorkDescription || '',
+        deliverables: [newDeliverable],
+        outcome: 'Submitted',
+        reviewer: task.assignedBy || 'Super Admin / Admin',
+        reviewedAt: null,
+        feedback: '',
+      };
+
+      onTasksChange((prev) =>
+        prev.map((item) => {
+          if (item.id !== task.id) return item;
+          const baseVersions =
+            Array.isArray(item.submissionVersions) && item.submissionVersions.length > 0
+              ? item.submissionVersions
+              : item.deliverables?.length
+                ? buildSubmissionVersions(item)
+                : [];
+          return {
+            ...item,
+            status: 'Submitted',
+            progress: 100,
+            deliverables: nextDeliverables,
+            submissionVersions: [...baseVersions, nextVersionRecord],
+            timeline: nextTimeline,
+          };
+        }),
+      );
+    }
 
     onLogActivity?.({
       module: 'Task Management',
@@ -377,7 +565,7 @@ export default function MyTasksPage({
     setSubmissionTask(null);
     setFeedbackBanner({
       type: 'success',
-      message: `${task.id} work submitted for authorized review (mock deliverable recorded).`,
+      message: `${task.id} work submitted for authorized review.`,
     });
   };
 
@@ -391,12 +579,42 @@ export default function MyTasksPage({
               My Tasks
             </h2>
             <p className="mt-1 text-[12px] text-[#666662]">
-              Personal tasks assigned directly to <strong className="text-[#292929]">{currentAssignee}</strong>. Employee delegation lives in Team Tasks.
+              Manage tasks assigned to <strong className="text-[#292929]">{currentAssignee}</strong> and self-assigned tasks you can submit to the organization.
             </p>
           </div>
-          <span className="inline-flex items-center rounded-full border border-[#E4E1E0] bg-white px-3 py-1 text-[11px] font-medium text-[#52524E]">
-            Personal Execution Scope
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-[12px] border border-[#E4E1E0] bg-white p-1">
+              {[
+                { id: 'all', label: 'All' },
+                { id: 'assigned', label: 'Assigned' },
+                { id: 'personal', label: 'Self-Assigned' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setScopeFilter(opt.id)}
+                  className={`px-2.5 py-1 rounded-[8px] text-[11px] font-medium cursor-pointer transition-colors ${
+                    scopeFilter === opt.id
+                      ? 'bg-[#292929] text-white'
+                      : 'text-[#666662] hover:text-[#292929]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingPersonalTask(null);
+                setIsPersonalFormOpen(true);
+              }}
+              className="inline-flex h-[36px] items-center justify-center gap-1.5 rounded-[24px] bg-[#292929] px-4 text-[12px] font-medium text-white hover:bg-[#3A3A3A] transition-colors cursor-pointer"
+            >
+              <IconPlus className="w-[14px] h-[14px] text-[#F5D66F]" />
+              <span>Add Task</span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -700,6 +918,11 @@ export default function MyTasksPage({
                       <span className="text-[11px] font-semibold text-[#6E6E6B]">
                         {task.id}
                       </span>
+                      {task.isPersonal && (
+                        <span className="inline-flex items-center rounded-full bg-[#E5D9E9] px-2 py-0.5 text-[10px] font-semibold text-[#292929]">
+                          Self-Assigned{task.category ? ` · ${task.category}` : ''}
+                        </span>
+                      )}
                       <StatusBadge label={task.priority} />
                       {overdue && <StatusBadge label="Overdue" />}
                     </div>
@@ -753,27 +976,51 @@ export default function MyTasksPage({
                     <span>{hasChanges ? 'View Feedback' : 'View Details'}</span>
                   </button>
 
-                  {task.status === 'Pending' && (
-                    <button
-                      type="button"
-                      onClick={() => handleStartTask(task)}
-                      className="inline-flex h-[32px] items-center gap-1 rounded-[18px] bg-[#292929] px-3 text-[11px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
-                    >
-                      <span>Start Task</span>
-                      <IconArrowRight className="w-[12px] h-[12px] text-[#F5D66F]" />
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {task.status === 'Pending' && (
+                      <button
+                        type="button"
+                        onClick={() => handleStartTask(task)}
+                        className="inline-flex h-[32px] items-center gap-1 rounded-[18px] bg-[#292929] px-3 text-[11px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
+                      >
+                        <span>Start Task</span>
+                        <IconArrowRight className="w-[12px] h-[12px] text-[#F5D66F]" />
+                      </button>
+                    )}
 
-                  {(task.status === 'In Progress' || task.status === 'Changes Requested') && (
-                    <button
-                      type="button"
-                      onClick={() => setSubmissionTask(task)}
-                      className="inline-flex h-[32px] items-center gap-1 rounded-[18px] bg-[#292929] px-3 text-[11px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
-                    >
-                      <span>{hasChanges ? 'Resubmit Work' : 'Submit Work'}</span>
-                      <IconArrowRight className="w-[12px] h-[12px] text-[#F5D66F]" />
-                    </button>
-                  )}
+                    {(task.status === 'In Progress' || task.status === 'Changes Requested') && (
+                      <button
+                        type="button"
+                        onClick={() => setSubmissionTask(task)}
+                        className="inline-flex h-[32px] items-center gap-1 rounded-[18px] bg-[#292929] px-3 text-[11px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
+                      >
+                        <span>{hasChanges ? 'Resubmit Work' : 'Submit Work'}</span>
+                        <IconArrowRight className="w-[12px] h-[12px] text-[#F5D66F]" />
+                      </button>
+                    )}
+
+                    {task.isPersonal && task.status !== 'Submitted' && task.status !== 'Completed' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPersonalTask(task);
+                            setIsPersonalFormOpen(true);
+                          }}
+                          className="inline-flex h-[32px] items-center rounded-[18px] border border-[#E4E1E0] bg-white px-2.5 text-[11px] font-medium text-[#292929] hover:border-[#292929] cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePersonalTask(task)}
+                          className="inline-flex h-[32px] items-center rounded-[18px] border border-[#E6B8B8] bg-[#FBE4E4]/60 px-2.5 text-[11px] font-medium text-[#8E2A2A] hover:bg-[#FBE4E4] cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               </article>
             );
@@ -895,6 +1142,17 @@ export default function MyTasksPage({
         task={submissionTask}
         onClose={() => setSubmissionTask(null)}
         onSubmitWork={handleSubmitWork}
+      />
+
+      <PersonalTaskFormModal
+        isOpen={isPersonalFormOpen}
+        editingTask={editingPersonalTask}
+        submitting={isSavingPersonal}
+        onClose={() => {
+          setIsPersonalFormOpen(false);
+          setEditingPersonalTask(null);
+        }}
+        onSave={handleSavePersonalTask}
       />
     </div>
   );
