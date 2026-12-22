@@ -1,4 +1,5 @@
-const API_BASE_URL = 'http://localhost:5000/api/meetings';
+import { API_BASE_URL as ROOT_API_BASE_URL } from '../config/api';
+const API_BASE_URL = `${ROOT_API_BASE_URL}/meetings`;
 
 const request = async (token, path, options = {}) => {
   const response = await fetch(`${API_BASE_URL}${path}`, {
