@@ -1,8 +1,9 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import KpiCard from '../components/dashboard/KpiCard';
 import StatusBadge from '../components/dashboard/StatusBadge';
 import EmployeeAvatar from '../components/employees/EmployeeAvatar';
 import { IconEmployees, IconTeams, IconUser } from '../components/icons/NavIcons';
+import { fetchMyTeam } from '../services/teamService';
 
 /**
  * Portal 04 — Employee My Team Module (Phase 4.3).
@@ -11,15 +12,37 @@ import { IconEmployees, IconTeams, IconUser } from '../components/icons/NavIcons
  */
 export default function EmployeeMyTeamPage({
   user,
+  authToken = '',
   teams = [],
   employees = [],
 }) {
   const employeeId = user?.linkedEmployeeId || 'EMP-1021';
   const teamId = user?.teamId || 'team-1';
+  const [backendTeamData, setBackendTeamData] = useState(null);
+
+  useEffect(() => {
+    if (!authToken) return;
+    let cancelled = false;
+    fetchMyTeam(authToken)
+      .then((res) => {
+        if (!cancelled && res) setBackendTeamData(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken]);
+
+  const resolvedTeams = backendTeamData?.team ? [backendTeamData.team] : teams;
+  const resolvedEmployees =
+    Array.isArray(backendTeamData?.members) && backendTeamData.members.length > 0
+      ? backendTeamData.members
+      : employees;
 
   const currentTeam = useMemo(
     () =>
-      teams.find((t) => t.id === teamId) || {
+      backendTeamData?.team ||
+      resolvedTeams.find((t) => t.id === teamId) || {
         id: teamId,
         name: user?.teamName || 'Brand Studio',
         department: user?.department || 'Creative & Content',
@@ -28,15 +51,15 @@ export default function EmployeeMyTeamPage({
           'Leads visual identity, campaign creative direction, and brand asset production.',
         teamLeadId: 'EMP-1011',
       },
-    [teams, teamId, user],
+    [backendTeamData, resolvedTeams, teamId, user],
   );
 
   const teamMembers = useMemo(
     () =>
-      employees.filter(
+      resolvedEmployees.filter(
         (emp) => emp.teamId === currentTeam.id || emp.id === currentTeam.teamLeadId,
       ),
-    [employees, currentTeam],
+    [resolvedEmployees, currentTeam],
   );
 
   const teamLead = useMemo(

@@ -18,6 +18,10 @@ import {
   resolveAttendanceRecord,
 } from '../data/attendanceData';
 import { timeToMinutes } from '../data/meetingsData';
+import {
+  checkInAttendance,
+  checkOutAttendance,
+} from '../services/attendanceService';
 import EmployeeAttendanceHistoryPage from './EmployeeAttendanceHistoryPage';
 import EmployeeLeaveWfhPage from './EmployeeLeaveWfhPage';
 
@@ -47,6 +51,8 @@ function getCurrentTimeHHMM() {
  */
 export default function EmployeeAttendancePage({
   user,
+  authToken = '',
+  serverToday = null,
   employees = [],
   attendanceRecords = {},
   leaveRequests = [],
@@ -57,6 +63,7 @@ export default function EmployeeAttendancePage({
   onNotifyApprover,
   initialTab = 'today',
 }) {
+  const effectiveToday = serverToday || ATTENDANCE_REFERENCE_TODAY;
   const [activeTab, setActiveTab] = useState(initialTab);
   const employeeId = user?.linkedEmployeeId || 'EMP-1021';
   const employeeName = user?.name || 'Karan Nair';
@@ -76,10 +83,10 @@ export default function EmployeeAttendancePage({
     () =>
       resolveAttendanceRecord(
         employeeObj,
-        ATTENDANCE_REFERENCE_TODAY,
+        effectiveToday,
         attendanceRecords,
       ),
-    [employeeObj, attendanceRecords],
+    [employeeObj, effectiveToday, attendanceRecords],
   );
 
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
@@ -121,77 +128,112 @@ export default function EmployeeAttendancePage({
 
   const canCheckOut = isCheckedIn && !isCheckedOut && isReportSubmitted;
 
-  const handleConfirmCheckIn = ({ workMode, accuracyMeters }) => {
+  const handleConfirmCheckIn = async ({ workMode, lat, lng, accuracyMeters, selfieDataUrl }) => {
     if (isCheckedIn) return;
-    const checkInTime = getCurrentTimeHHMM();
-    const key = `${employeeId}_${ATTENDANCE_REFERENCE_TODAY}`;
+    const key = `${employeeId}_${effectiveToday}`;
 
+    if (authToken) {
+      const res = await checkInAttendance(authToken, {
+        workMode,
+        lat,
+        lng,
+        accuracy: accuracyMeters,
+        selfieDataUrl,
+      });
+      const rec = res.record;
+      onAttendanceRecordsChange((prev) => ({
+        ...prev,
+        [`${rec.employeeId}_${rec.date}`]: {
+          ...rec,
+          key: `${rec.employeeId}_${rec.date}`,
+          photoStatus: rec.photoVerified ? 'available' : 'none',
+          photoNote: 'Selfie captured and scheduled for 24-hour automatic deletion.',
+          gpsZone: rec.gps?.distanceMeters != null
+            ? `${rec.workMode} (${rec.gps.distanceMeters}m from office)`
+            : `${rec.workMode} GPS verified (±${accuracyMeters}m)`,
+          sourceNote: rec.networkNote || 'Verified by server.',
+        },
+      }));
+      setIsCheckInOpen(false);
+      setNotice(res.message || `Check-in recorded at ${formatTime12hSimple(rec.checkIn)}.`);
+      return;
+    }
+
+    const checkInTime = getCurrentTimeHHMM();
     onAttendanceRecordsChange((prev) => ({
       ...prev,
       [key]: {
         ...(prev[key] || todayRecord),
         key,
         employeeId,
-        date: ATTENDANCE_REFERENCE_TODAY,
+        date: effectiveToday,
         status: workMode,
         checkIn: checkInTime,
         checkOut: '',
         photoStatus: 'available',
         photoNote:
-          'Demo verification snapshot captured (backend confirmation required; 24-hour auto-deletion applies).',
+          'Verification snapshot captured (24-hour auto-deletion applies).',
         gpsZone:
           workMode === 'WFH'
-            ? `Demo Remote WFH verification (±${accuracyMeters}m)`
-            : `Demo Office Geofence verification (±${accuracyMeters}m)`,
+            ? `Remote WFH verification (±${accuracyMeters}m)`
+            : `Office Geofence verification (±${accuracyMeters}m)`,
         reportStatus: 'Pending',
         confirmedPolicy: false,
-        sourceNote: 'Frontend check-in demo recorded; awaiting backend confirmation.',
       },
     }));
 
-    onLogActivity?.({
-      module: 'Attendance & Leave',
-      moduleRouteId: 'attendance',
-      activityType: 'Attendance',
-      actionDescription: `${employeeName} completed frontend check-in demo (${workMode}) at ${checkInTime}.`,
-      relatedEntityId: key,
-      outcome: 'Success',
-    });
-
     setIsCheckInOpen(false);
     setNotice(
-      `Check-in demonstration recorded (${workMode} at ${formatTime12hSimple(checkInTime)}). Backend API confirmation is required for permanent storage.`,
+      `Check-in recorded (${workMode} at ${formatTime12hSimple(checkInTime)}).`,
     );
   };
 
-  const handleCheckOut = () => {
-    if (!canCheckOut) return;
-    const checkOutTime = getCurrentTimeHHMM();
-    const key = `${employeeId}_${ATTENDANCE_REFERENCE_TODAY}`;
+  const handleCheckOut = async () => {
+    if (!isCheckedIn || isCheckedOut) return;
+    if (!isReportSubmitted) {
+      onNavigate?.('daily-reports', { checkoutPrompt: true });
+      return;
+    }
 
+    const key = `${employeeId}_${effectiveToday}`;
+
+    if (authToken) {
+      try {
+        const res = await checkOutAttendance(authToken);
+        const rec = res.record;
+        onAttendanceRecordsChange((prev) => ({
+          ...prev,
+          [`${rec.employeeId}_${rec.date}`]: {
+            ...(prev[`${rec.employeeId}_${rec.date}`] || {}),
+            ...rec,
+            key: `${rec.employeeId}_${rec.date}`,
+          },
+        }));
+        setNotice(res.message || `Checked out at ${formatTime12hSimple(rec.checkOut)}.`);
+      } catch (err) {
+        if (err.code === 'DAILY_REPORT_REQUIRED') {
+          onNavigate?.('daily-reports', { checkoutPrompt: true });
+          return;
+        }
+        setNotice(err.message || 'Check-out failed.');
+      }
+      return;
+    }
+
+    const checkOutTime = getCurrentTimeHHMM();
     onAttendanceRecordsChange((prev) => ({
       ...prev,
       [key]: {
         ...(prev[key] || todayRecord),
         key,
         employeeId,
-        date: ATTENDANCE_REFERENCE_TODAY,
+        date: effectiveToday,
         checkOut: checkOutTime,
-        sourceNote: 'Frontend manual checkout demo recorded after Daily Work Report submission.',
       },
     }));
 
-    onLogActivity?.({
-      module: 'Attendance & Leave',
-      moduleRouteId: 'attendance',
-      activityType: 'Attendance',
-      actionDescription: `${employeeName} completed manual checkout demo at ${checkOutTime}.`,
-      relatedEntityId: key,
-      outcome: 'Success',
-    });
-
     setNotice(
-      `Manual checkout demonstration recorded at ${formatTime12hSimple(checkOutTime)}. Backend confirmation required for final payroll/attendance lock.`,
+      `Checked out at ${formatTime12hSimple(checkOutTime)}.`,
     );
   };
 
@@ -213,7 +255,7 @@ export default function EmployeeAttendancePage({
             Attendance
           </h2>
           <p className="mt-1 text-[12px] text-[#666662]">
-            {formatAttendanceDate(ATTENDANCE_REFERENCE_TODAY)} · {employeeObj.teamName} ·{' '}
+            {formatAttendanceDate(effectiveToday)} · {employeeObj.teamName} ·{' '}
             {employeeObj.department}
           </p>
         </div>

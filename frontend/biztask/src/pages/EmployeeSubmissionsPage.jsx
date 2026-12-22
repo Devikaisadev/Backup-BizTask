@@ -22,6 +22,7 @@ import {
   isTaskOverdue,
   MOCK_REFERENCE_TODAY,
 } from '../data/taskManagementData';
+import { updateTask as updateTaskApi } from '../services/taskService';
 
 const TABS = [
   { id: 'pending-submissions', label: 'Pending Submissions' },
@@ -49,6 +50,7 @@ function formatNowLabel() {
  */
 export default function EmployeeSubmissionsPage({
   user,
+  authToken = '',
   employees = [],
   tasks = [],
   onTasksChange,
@@ -157,7 +159,7 @@ export default function EmployeeSubmissionsPage({
     setSubmissionModalTask(target);
   };
 
-  const handleSubmitWork = (task, payload) => {
+  const handleSubmitWork = async (task, payload) => {
     if (!task || canSelfApprovePersonalTask(task, employeeName)) return;
 
     const nowLabel = formatNowLabel();
@@ -178,48 +180,69 @@ export default function EmployeeSubmissionsPage({
       size: payload.attachedFile?.size || null,
       link: payload.deliverableLink || null,
       submittedBy: employeeName,
-      date: 'Dec 18, 2026',
+      date: new Date().toISOString().slice(0, 10),
       completedWorkDescription: payload.completedWorkDescription,
       submissionNotes: payload.submissionNotes,
     };
 
-    const nextVersionRecord = {
-      id: `subv-${Date.now()}`,
-      versionNumber: nextVersionNumber,
-      versionLabel,
-      employeeName,
-      submittedAt: nowLabel,
-      submittedDate: MOCK_REFERENCE_TODAY,
-      submissionNotes: payload.submissionNotes || payload.completedWorkDescription,
-      completedWorkDescription: payload.completedWorkDescription || '',
-      deliverables: [newDeliverable],
-      outcome: 'Submitted',
-      reviewer: task.teamLeadName || 'Riya Kulkarni',
-      reviewedAt: null,
-      feedback: '',
-    };
+    const nextDeliverables = [...(task.deliverables || []), newDeliverable];
+    const nextTimeline = [
+      ...(task.timeline || []),
+      {
+        id: `tl-${Date.now()}`,
+        text: `${employeeName} ${payload.isResubmit ? `resubmitted (${versionLabel})` : `submitted (${versionLabel})`} "${deliverableName}" for Team Lead review.`,
+        timestamp: nowLabel,
+      },
+    ];
 
-    onTasksChange((prev) =>
-      prev.map((item) =>
-        item.id === task.id
-          ? {
-              ...item,
-              status: 'Submitted',
-              progress: 100,
-              deliverables: [...(item.deliverables || []), newDeliverable],
-              submissionVersions: [...existingVersions, nextVersionRecord],
-              timeline: [
-                ...(item.timeline || []),
-                {
-                  id: `tl-${Date.now()}`,
-                  text: `${employeeName} ${payload.isResubmit ? `resubmitted (${versionLabel})` : `submitted (${versionLabel})`} "${deliverableName}" for Team Lead review.`,
-                  timestamp: nowLabel,
-                },
-              ],
-            }
-          : item,
-      ),
-    );
+    if (authToken) {
+      try {
+        const updated = await updateTaskApi(authToken, task.id, {
+          status: 'Submitted',
+          progress: 100,
+          deliverables: nextDeliverables,
+          timeline: nextTimeline,
+        });
+        onTasksChange((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      } catch (err) {
+        setFeedbackBanner({
+          type: 'error',
+          message: err.message || 'Failed to submit deliverable.',
+        });
+        return;
+      }
+    } else {
+      const nextVersionRecord = {
+        id: `subv-${Date.now()}`,
+        versionNumber: nextVersionNumber,
+        versionLabel,
+        employeeName,
+        submittedAt: nowLabel,
+        submittedDate: MOCK_REFERENCE_TODAY,
+        submissionNotes: payload.submissionNotes || payload.completedWorkDescription,
+        completedWorkDescription: payload.completedWorkDescription || '',
+        deliverables: [newDeliverable],
+        outcome: 'Submitted',
+        reviewer: task.teamLeadName || 'Riya Kulkarni',
+        reviewedAt: null,
+        feedback: '',
+      };
+
+      onTasksChange((prev) =>
+        prev.map((item) =>
+          item.id === task.id
+            ? {
+                ...item,
+                status: 'Submitted',
+                progress: 100,
+                deliverables: nextDeliverables,
+                submissionVersions: [...existingVersions, nextVersionRecord],
+                timeline: nextTimeline,
+              }
+            : item,
+        ),
+      );
+    }
 
     onNotifyTeamLead?.({
       category: 'Task Submission',

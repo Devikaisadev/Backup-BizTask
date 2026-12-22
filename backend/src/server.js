@@ -18,6 +18,11 @@ import growthAnalyticsRoutes from './routes/growthAnalyticsRoutes.js';
 import activityLogRoutes from './routes/activityLogRoutes.js';
 import settingsRoutes from './routes/settingsRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
+import teamRoutes from './routes/teamRoutes.js';
+import attendanceRoutes from './routes/attendanceRoutes.js';
+import dailyReportRoutes from './routes/dailyReportRoutes.js';
+import performanceRoutes from './routes/performanceRoutes.js';
+import { startSelfieCleanupWorker } from './services/selfieStorageService.js';
 
 const app = express();
 
@@ -43,6 +48,12 @@ app.use('/api/growth-analytics', growthAnalyticsRoutes);
 app.use('/api/activity-logs', activityLogRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/teams', teamRoutes);
+app.use('/api/attendance', attendanceRoutes);
+app.use('/api/daily-reports', dailyReportRoutes);
+app.use('/api/performance', performanceRoutes);
+
+startSelfieCleanupWorker();
 
 const PORT = process.env.PORT || 5000;
 
