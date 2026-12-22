@@ -11,6 +11,9 @@ export default function NotificationsSettingsPanel({
   onTogglePreferenceChannel,
   onMarkAllRead,
   onSelectNotification,
+  onDeleteNotification,
+  apiLoading = false,
+  apiError = '',
 }) {
   const [filterMode, setFilterMode] = useState('all'); // 'all' | 'unread'
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -31,9 +34,13 @@ export default function NotificationsSettingsPanel({
 
   const unreadCount = notifications.filter((n) => n.unread).length;
 
-  const handleToggle = (prefId, channel) => {
-    onTogglePreferenceChannel(prefId, channel);
-    setPrefSavedNotice('Notification preference updated in frontend demo state.');
+  const handleToggle = async (prefId, channel) => {
+    try {
+      await onTogglePreferenceChannel(prefId, channel);
+      setPrefSavedNotice('Notification preference saved.');
+    } catch {
+      setPrefSavedNotice('Could not save preference. Please try again.');
+    }
     setTimeout(() => setPrefSavedNotice(''), 2500);
   };
 
@@ -108,10 +115,12 @@ export default function NotificationsSettingsPanel({
         </div>
 
         <p className="rounded-[12px] border border-[#E4E1E0] bg-[#F8F8F6] px-3.5 py-2.5 text-[11px] text-[#52524E]">
-          Frontend mock preferences only: actual emails, 7:00 PM WhatsApp reminders, and live
-          Socket.IO push notifications are dispatched by backend notification workers.
+          In-app notifications and preferences are saved to your account.
         </p>
       </section>
+
+      {apiError && <p role="alert" className="rounded-[12px] border border-[#E9C1C1] bg-[#FBE4E4]/65 px-3.5 py-2.5 text-[12px] text-[#8E2A2A]">{apiError}</p>}
+      {apiLoading && <p role="status" className="text-[12px] text-[#666662]">Loading account notifications…</p>}
 
       {/* 2. Reusable Notification History Archive */}
       <section
@@ -201,7 +210,7 @@ export default function NotificationsSettingsPanel({
                   </span>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="text-[13px] font-semibold text-[#292929]">{item.title}</p>
+                  <p className="text-[13px] font-semibold text-[#292929]">{item.title}</p>
                       {item.unread && (
                         <span className="rounded-full bg-[#F5D66F] px-2 py-0.5 text-[10px] font-semibold text-[#292929]">
                           Unread
@@ -223,6 +232,7 @@ export default function NotificationsSettingsPanel({
                   <span>Open</span>
                   <IconArrowRight className="w-[12px] h-[12px]" />
                 </button>
+                {onDeleteNotification && <button type="button" onClick={() => onDeleteNotification(item)} className="text-[11px] text-[#8E2A2A] hover:underline">Delete</button>}
               </li>
             ))}
           </ul>

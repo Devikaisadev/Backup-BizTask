@@ -1,12 +1,8 @@
 import crypto from 'crypto';
-import pg from 'pg';
 import 'dotenv/config';
-
-const { Pool } = pg;
-
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-});
+import { recordActivity } from '../services/activityLogService.js';
+import { notifyTaskRecipients } from '../services/notificationService.js';
+import pool from '../config/postgres.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -145,11 +141,25 @@ const resolveTeamLeadUserId = async (rawTeamLeadId, teamLeadName, fallbackUserId
   return anyUser.rows[0]?.id || null;
 };
 
+const getTaskScope = (user) => {
+  if (['super_admin', 'admin'].includes(user?.role)) return { clause: 'TRUE', params: [] };
+  if (user?.role === 'team_lead') return { clause: 'task."teamLeadId"=$1', params: [user.id] };
+  if (user?.role === 'employee') return { clause: `EXISTS (SELECT 1 FROM employees scoped_employee
+    WHERE scoped_employee.user_id=$1 AND scoped_employee.full_name=task."assignedEmployee")`, params: [user.id] };
+  if (user?.role === 'client') return { clause: `EXISTS (SELECT 1 FROM client_management_records scoped_client
+    JOIN users scoped_user ON scoped_user.id=$1
+    WHERE scoped_client.record_type='client' AND scoped_client.deleted=FALSE
+      AND LOWER(scoped_client.payload->>'email')=LOWER(scoped_user.email)
+      AND (task."clientCode"=scoped_client.id OR LOWER(task."clientName")=LOWER(scoped_client.payload->>'companyName')))`, params: [user.id] };
+  return { clause: 'FALSE', params: [] };
+};
+
 // GET: All tasks
 export const getAllTasks = async (req, res) => {
   try {
+    const scope = getTaskScope(req.user);
     const result = await pool.query(
-      `SELECT * FROM tasks ORDER BY "createdAt" DESC`,
+      `SELECT task.* FROM tasks task WHERE ${scope.clause} ORDER BY task."createdAt" DESC`, scope.params,
     );
     const tasks = result.rows.map(mapTaskRow);
 
@@ -171,9 +181,10 @@ export const getAllTasks = async (req, res) => {
 export const getTaskById = async (req, res) => {
   try {
     const lookup = String(req.params.id || '').trim();
+    const scope = getTaskScope(req.user);
     const result = await pool.query(
-      `SELECT * FROM tasks WHERE id::text = $1 OR "taskId" = $1 LIMIT 1`,
-      [lookup],
+      `SELECT task.* FROM tasks task WHERE (task.id::text = $${scope.params.length + 1} OR task."taskId" = $${scope.params.length + 1}) AND ${scope.clause} LIMIT 1`,
+      [...scope.params, lookup],
     );
 
     if (result.rows.length === 0) {
@@ -198,6 +209,7 @@ export const getTaskById = async (req, res) => {
 
 // POST: Create task
 export const createTask = async (req, res) => {
+  if (!['super_admin', 'admin', 'team_lead'].includes(req.user?.role)) return res.status(403).json({ success: false, message: 'Only administrators and team leads can create tasks.' });
   try {
     const {
       taskId,
@@ -353,6 +365,24 @@ export const createTask = async (req, res) => {
       ],
     );
 
+    const createdTask = mapTaskRow(insertResult.rows[0]);
+    recordActivity(req, {
+      module: 'Tasks', action: 'task_created', entityId: createdTask.id,
+      description: `Created task ${createdTask.title}.`,
+      newValue: { title: createdTask.title, status: createdTask.status, priority: createdTask.priority, projectId: createdTask.projectId, clientId: createdTask.clientId, dueDate: createdTask.dueDate },
+    });
+    if (createdTask.projectId) recordActivity(req, {
+      module: 'Projects', action: 'project_task_created', entityId: createdTask.projectId,
+      description: `Created task ${createdTask.id} in project ${createdTask.projectName || createdTask.projectId}.`,
+      newValue: { taskId: createdTask.id, title: createdTask.title, status: createdTask.status },
+    });
+    notifyTaskRecipients(createdTask, {
+      type: createdTask.projectId ? 'project_task_created' : 'task_assignment', title: 'Task assigned',
+      body: `${createdTask.title} was assigned${createdTask.projectName ? ` in ${createdTask.projectName}` : ''}.`,
+      module: createdTask.projectId ? 'Projects' : 'Tasks', entityId: createdTask.id, targetRoute: 'tasks', excludeUserId: req.user?.id,
+      dedupeKey: `task:${createdTask.id}:created`,
+    });
+
     res.status(201).json({
       success: true,
       message: 'Task created successfully.',
@@ -370,6 +400,7 @@ export const createTask = async (req, res) => {
 // PATCH/PUT: Update task
 export const updateTask = async (req, res) => {
   try {
+    if (!['super_admin', 'admin', 'team_lead', 'employee'].includes(req.user?.role)) return res.status(403).json({ success: false, message: 'This role cannot update tasks.' });
     const lookup = String(req.params.id || '').trim();
     const existingRes = await pool.query(
       `SELECT * FROM tasks WHERE id::text = $1 OR "taskId" = $1 LIMIT 1`,
@@ -384,7 +415,13 @@ export const updateTask = async (req, res) => {
     }
 
     const existing = existingRes.rows[0];
-    const body = req.body || {};
+    if (req.user.role === 'team_lead' && String(existing.teamLeadId || '') !== String(req.user.id)) return res.status(403).json({ success: false, message: 'Team leads can update only their assigned team tasks.' });
+    let body = req.body || {};
+    if (req.user.role === 'employee') {
+      const ownsTask = await pool.query('SELECT 1 FROM employees WHERE user_id=$1 AND full_name=$2 LIMIT 1', [req.user.id, existing.assignedEmployee]);
+      if (!ownsTask.rowCount) return res.status(403).json({ success: false, message: 'Employees can update only tasks assigned to them.' });
+      body = { status: body.status, attachments: body.attachments, deliverables: body.deliverables, reviewHistory: body.reviewHistory, timeline: body.timeline };
+    }
 
     const nextTitle =
       body.title !== undefined ? String(body.title).trim() : existing.title;
@@ -561,6 +598,26 @@ export const updateTask = async (req, res) => {
       ],
     );
 
+    const updatedTask = mapTaskRow(updatedRes.rows[0]);
+    recordActivity(req, {
+      module: 'Tasks', action: 'task_updated', entityId: updatedTask.id,
+      description: `Updated task ${updatedTask.title}.`,
+      oldValue: { title: existing.title, status: STATUS_TO_UI[existing.status] || existing.status, priority: PRIORITY_TO_UI[existing.priority] || existing.priority, projectId: existing.projectId || existing.projectCode, clientId: existing.clientId || existing.clientCode, dueDate: toIsoDateOnly(existing.dueDate) },
+      newValue: { title: updatedTask.title, status: updatedTask.status, priority: updatedTask.priority, projectId: updatedTask.projectId, clientId: updatedTask.clientId, dueDate: updatedTask.dueDate },
+    });
+    if (updatedTask.projectId) recordActivity(req, {
+      module: 'Projects', action: 'project_task_updated', entityId: updatedTask.projectId,
+      description: `Updated task ${updatedTask.id} in project ${updatedTask.projectName || updatedTask.projectId}.`,
+      oldValue: { taskId: updatedTask.id, title: existing.title, status: STATUS_TO_UI[existing.status] || existing.status },
+      newValue: { taskId: updatedTask.id, title: updatedTask.title, status: updatedTask.status },
+    });
+    notifyTaskRecipients(updatedTask, {
+      type: 'task_updated', title: 'Task updated',
+      body: `${updatedTask.title} is now ${updatedTask.status}.`,
+      module: updatedTask.projectId ? 'Projects' : 'Tasks', entityId: updatedTask.id, targetRoute: 'tasks', excludeUserId: req.user?.id,
+      dedupeKey: `task:${updatedTask.id}:updated:${new Date(updatedTask.updatedAt).getTime()}`,
+    });
+
     res.status(200).json({
       success: true,
       message: 'Task updated successfully.',
@@ -578,7 +635,16 @@ export const updateTask = async (req, res) => {
 // DELETE: Delete task
 export const deleteTask = async (req, res) => {
   try {
+    if (!['super_admin', 'admin', 'team_lead'].includes(req.user?.role)) return res.status(403).json({ success: false, message: 'Only administrators and team leads can delete tasks.' });
     const lookup = String(req.params.id || '').trim();
+    const existingRes = await pool.query(
+      `SELECT * FROM tasks WHERE id::text = $1 OR "taskId" = $1 LIMIT 1`, [lookup],
+    );
+    if (!existingRes.rowCount) {
+      return res.status(404).json({ success: false, message: 'Task not found.' });
+    }
+    const existing = mapTaskRow(existingRes.rows[0]);
+    if (req.user.role === 'team_lead' && String(existingRes.rows[0].teamLeadId || '') !== String(req.user.id)) return res.status(403).json({ success: false, message: 'Team leads can delete only their assigned team tasks.' });
     const result = await pool.query(
       `DELETE FROM tasks WHERE id::text = $1 OR "taskId" = $1 RETURNING "taskId"`,
       [lookup],
@@ -590,6 +656,22 @@ export const deleteTask = async (req, res) => {
         message: 'Task not found.',
       });
     }
+
+    recordActivity(req, {
+      module: 'Tasks', action: 'task_deleted', entityId: result.rows[0].taskId,
+      description: `Deleted task ${existing.title}.`,
+      oldValue: { title: existing.title, status: existing.status, projectId: existing.projectId, clientId: existing.clientId },
+    });
+    if (existing.projectId) recordActivity(req, {
+      module: 'Projects', action: 'project_task_deleted', entityId: existing.projectId,
+      description: `Deleted task ${existing.id} from project ${existing.projectName || existing.projectId}.`,
+      oldValue: { taskId: existing.id, title: existing.title, status: existing.status },
+    });
+    notifyTaskRecipients(existing, {
+      type: 'task_deleted', title: 'Task removed', body: `${existing.title} was removed from your task list.`,
+      module: existing.projectId ? 'Projects' : 'Tasks', entityId: existing.id, targetRoute: 'tasks', excludeUserId: req.user?.id,
+      dedupeKey: `task:${existing.id}:deleted:${Date.now()}`,
+    });
 
     res.status(200).json({
       success: true,

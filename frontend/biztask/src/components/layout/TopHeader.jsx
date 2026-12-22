@@ -26,8 +26,11 @@ export default function TopHeader({
   onOpenMobileMenu,
   user,
   notifications,
+  unreadNotificationCount,
+  notificationsLoading = false,
   onMarkAllRead,
   onSelectNotification,
+  onDeleteNotification,
   onViewAllNotifications,
   onOpenProfile,
   onOpenSettings,
@@ -41,7 +44,7 @@ export default function TopHeader({
   const profileRef = useRef(null);
   const mobileSearchInputRef = useRef(null);
 
-  const unreadCount = notifications.filter((item) => item.unread).length;
+  const unreadCount = Number.isFinite(unreadNotificationCount) ? unreadNotificationCount : notifications.filter((item) => item.unread).length;
 
   useEffect(() => {
     if (!openMenu) return undefined;
@@ -208,9 +211,9 @@ export default function TopHeader({
                   )}
                 </div>
 
-                <ul className="mt-2 divide-y divide-[#E4E1E0]/70 max-h-[280px] overflow-y-auto">
+                {notificationsLoading ? <p role="status" className="py-8 text-center text-[12px] text-[#666662]">Loading notifications…</p> : notifications.length === 0 ? <p className="py-8 text-center text-[12px] text-[#666662]">No notifications yet.</p> : <ul className="mt-2 divide-y divide-[#E4E1E0]/70 max-h-[280px] overflow-y-auto">
                   {notifications.slice(0, 8).map((item) => (
-                    <li key={item.id}>
+                    <li key={item.id} className="flex items-start">
                       <button
                         type="button"
                         onClick={() => {
@@ -256,9 +259,10 @@ export default function TopHeader({
                           </span>
                         </div>
                       </button>
+                      {onDeleteNotification && <button type="button" aria-label={`Delete ${item.title}`} onClick={() => onDeleteNotification(item)} className="mt-2 px-1 text-[10px] text-[#8E2A2A] hover:underline">Delete</button>}
                     </li>
                   ))}
-                </ul>
+                </ul>}
 
                 <div className="mt-2 flex items-center justify-between gap-2 border-t border-[#E4E1E0] pt-2.5">
                   <span className="text-[10px] text-[#8A8A85]">

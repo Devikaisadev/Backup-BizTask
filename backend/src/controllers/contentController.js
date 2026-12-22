@@ -1,8 +1,7 @@
-import pg from 'pg';
 import 'dotenv/config';
-
-const { Pool } = pg;
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+import { recordActivity } from '../services/activityLogService.js';
+import pool from '../config/postgres.js';
+import { notifyEmployeeCode } from '../services/notificationService.js';
 let initialized;
 const initializeContentTable = () => (initialized ||= pool.query(`
   CREATE TABLE IF NOT EXISTS content_calendar_items (
@@ -109,6 +108,12 @@ export const createContent = async (req, res) => {
   try {
     await initializeContentTable();
     const result = await pool.query(CREATE_SQL, [...saveValues(item), req.user?.id || null]);
+    recordActivity(req, {
+      module: 'Content Calendar', action: 'content_created', entityId: item.id,
+      description: `Created content item ${item.title}.`,
+      newValue: { title: item.title, status: item.status, clientId: item.clientId, projectId: item.projectId, publishDate: item.publishDate },
+    });
+    notifyEmployeeCode(item.assignedEmployeeId, { type: 'content_created', title: 'Content assigned', body: `${item.title} was added to the content calendar.`, module: 'Content Calendar', entityId: item.id, targetRoute: 'content-calendar', excludeUserId: req.user?.id, dedupeKey: `content:${item.id}:created` });
     return res.status(201).json({ success: true, item: mapRow(result.rows[0]) });
   } catch (error) {
     if (error.code === '23505') return res.status(409).json({ success: false, message: 'A content record with this id already exists.' });
@@ -123,7 +128,15 @@ export const updateContent = async (req, res) => {
   if (!isValidContent(item)) return res.status(400).json({ success: false, message: 'Content record details are invalid.' });
   try {
     await initializeContentTable();
+    const previous = await pool.query('SELECT * FROM content_calendar_items WHERE id=$1 AND is_deleted=FALSE', [req.params.id]);
     const result = await pool.query(INSERT_SQL, [...saveValues(item), req.user?.id || null]);
+    recordActivity(req, {
+      module: 'Content Calendar', action: previous.rowCount ? 'content_updated' : 'content_created', entityId: item.id,
+      description: `${previous.rowCount ? 'Updated' : 'Created'} content item ${item.title}.`,
+      oldValue: previous.rowCount ? { title: previous.rows[0].title, status: previous.rows[0].status, publishDate: previous.rows[0].publish_date } : null,
+      newValue: { title: item.title, status: item.status, clientId: item.clientId, projectId: item.projectId, publishDate: item.publishDate },
+    });
+    notifyEmployeeCode(item.assignedEmployeeId, { type: 'content_updated', title: 'Content updated', body: `${item.title} was updated in the content calendar.`, module: 'Content Calendar', entityId: item.id, targetRoute: 'content-calendar', excludeUserId: req.user?.id, dedupeKey: `content:${item.id}:updated:${result.rows[0].updated_at}` });
     return res.json({ success: true, item: mapRow(result.rows[0]) });
   } catch (error) {
     console.error('Update content error:', error);
@@ -135,8 +148,13 @@ export const deleteContent = async (req, res) => {
   if (!requireWriter(req, res)) return;
   try {
     await initializeContentTable();
+    const previous = await pool.query('SELECT title, status FROM content_calendar_items WHERE id=$1 AND is_deleted=FALSE', [req.params.id]);
     await pool.query(`INSERT INTO content_calendar_items (id,is_deleted,content_data) VALUES ($1,TRUE,'{}'::jsonb)
       ON CONFLICT (id) DO UPDATE SET is_deleted=TRUE,updated_at=NOW()`, [req.params.id]);
+    recordActivity(req, {
+      module: 'Content Calendar', action: 'content_deleted', entityId: req.params.id,
+      description: `Deleted content item ${previous.rows[0]?.title || req.params.id}.`, oldValue: previous.rows[0] || null,
+    });
     return res.json({ success: true, message: 'Content deleted.' });
   } catch (error) {
     console.error('Delete content error:', error);
@@ -154,6 +172,12 @@ export const updateContentStatus = async (req, res) => {
     if (!current.rowCount) return res.status(404).json({ success: false, message: 'Content record not found.' });
     const item = { ...mapRow(current.rows[0]), ...current.rows[0].content_data, status };
     const result = await pool.query(INSERT_SQL, [...saveValues(item), req.user?.id || null]);
+    recordActivity(req, {
+      module: 'Content Calendar', action: 'content_status_changed', entityId: req.params.id,
+      description: `Changed content status from ${current.rows[0].status} to ${status}.`,
+      oldValue: { status: current.rows[0].status }, newValue: { status },
+    });
+    notifyEmployeeCode(item.assignedEmployeeId, { type: 'content_status', title: 'Content status updated', body: `${item.title} is now ${status}.`, module: 'Content Calendar', entityId: item.id, targetRoute: 'content-calendar', excludeUserId: req.user?.id, dedupeKey: `content:${item.id}:status:${status}:${result.rows[0].updated_at}` });
     return res.json({ success: true, item: mapRow(result.rows[0]) });
   } catch (error) {
     console.error('Update content status error:', error);

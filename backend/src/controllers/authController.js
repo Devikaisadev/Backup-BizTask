@@ -1,16 +1,13 @@
 
-import pg from 'pg';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import 'dotenv/config';
-
-const client = new pg.Pool({
-  connectionString: process.env.DATABASE_URL,
-});
+import { recordActivity } from '../services/activityLogService.js';
+import client from '../config/postgres.js';
 
 export const login = async (req, res) => {
   try {
-    const { email, password, role: requestedRole } = req.body;
+    const { email, password } = req.body;
 
     if (!email || !password) {
       return res.status(400).json({
@@ -39,13 +36,6 @@ export const login = async (req, res) => {
       });
     }
 
-    if (requestedRole && user.role !== requestedRole) {
-      return res.status(403).json({
-        success: false,
-        message: 'Access denied for the selected portal role.',
-      });
-    }
-
     if (user.accountStatus !== 'Active') {
       return res.status(403).json({
         success: false,
@@ -69,6 +59,7 @@ export const login = async (req, res) => {
       {
         id: user.id,
         role: user.role,
+        username: user.fullName,
       },
       process.env.JWT_SECRET,
       { expiresIn: process.env.JWT_EXPIRES_IN || '1d' }
@@ -78,6 +69,10 @@ export const login = async (req, res) => {
       `UPDATE users SET "lastLoginAt" = NOW() WHERE id = $1`,
       [user.id]
     );
+
+    recordActivity({ ...req, user: { id: user.id, username: user.fullName }, ip: req.ip }, {
+      module: 'Users', action: 'login', entityId: user.id, description: 'User signed in successfully.',
+    });
 
     return res.status(200).json({
       success: true,
@@ -99,6 +94,19 @@ export const login = async (req, res) => {
       success: false,
       message: 'Internal server error.',
     });
+  }
+};
+
+export const getCurrentUser = async (req, res) => {
+  try {
+    const result = await client.query(`SELECT id, "fullName", email, role, "accountStatus", "mustChangePassword"
+      FROM users WHERE id=$1 LIMIT 1`, [req.user.id]);
+    const user = result.rows[0];
+    if (!user || user.accountStatus !== 'Active') return res.status(401).json({ success: false, message: 'Session is no longer valid.' });
+    return res.json({ success: true, user: { id: user.id, fullName: user.fullName, email: user.email, role: user.role, mustChangePassword: user.mustChangePassword } });
+  } catch (error) {
+    console.error('Get current user error:', error.message);
+    return res.status(500).json({ success: false, message: 'Unable to verify the current session.' });
   }
 };
 
@@ -158,6 +166,11 @@ export const login = async (req, res) => {
        WHERE id = $2`,
       [passwordHash, userId]
     );
+
+    recordActivity(req, {
+      module: 'Users', action: 'password_changed', entityId: userId,
+      description: 'User changed their password.',
+    });
 
     return res.status(200).json({
       success: true,

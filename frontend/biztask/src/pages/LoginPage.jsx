@@ -1,25 +1,5 @@
-import { useState } from 'react';
-import {
-  MOCK_ADMIN_USER,
-  MOCK_CLIENT_USER,
-  MOCK_EMPLOYEE_USER,
-  MOCK_SUPER_ADMIN_USER,
-  MOCK_TEAM_LEAD_USER,
-} from '../config/mockSession';
-import { PORTAL_ROLES } from '../config/navigation';
-import { ACCOUNT_ROLE_TO_PORTAL_KEY } from '../data/userAccessData';
+import { useEffect, useState } from 'react';
 import '../styles/login.css';
-
-// Development-only mock test passcode; tree-shaken out when import.meta.env.DEV is false.
-const DEV_TEST_PASSCODE = import.meta.env.DEV ? 'BizTask@Dev' : '';
-
-const DEV_PORTAL_PREVIEWS = [
-  { role: PORTAL_ROLES.SUPER_ADMIN, label: 'Super Admin', user: MOCK_SUPER_ADMIN_USER },
-  { role: PORTAL_ROLES.ADMIN, label: 'Admin', user: MOCK_ADMIN_USER },
-  { role: PORTAL_ROLES.TEAM_LEAD, label: 'Team Lead', user: MOCK_TEAM_LEAD_USER },
-  { role: PORTAL_ROLES.EMPLOYEE, label: 'Employee', user: MOCK_EMPLOYEE_USER },
-  { role: PORTAL_ROLES.CLIENT, label: 'Client', user: MOCK_CLIENT_USER },
-];
 
 const POINTS = [
   'Tasks, projects and teams in one workspace',
@@ -59,17 +39,14 @@ function EyeIcon({ open }) {
 }
 
 export default function LoginPage({
-  isDevMode = false,
-  userAccounts = [],
   onBackHome,
-  onDevLogin,
   onBackendLogin,
   onBackendForgotPassword,
   onBackendFirstLoginPasswordChange,
+  initialPendingSession = null,
 }) {
-  const [mode, setMode] = useState('login'); // 'login' | 'forgot' | 'first-login'
-  const [selectedRole, setSelectedRole] = useState(PORTAL_ROLES.SUPER_ADMIN);
-  const [email, setEmail] = useState('');
+  const [mode, setMode] = useState(initialPendingSession ? 'first-login' : 'login');
+  const [email, setEmail] = useState(initialPendingSession?.user?.email || '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
@@ -78,7 +55,7 @@ export default function LoginPage({
   const [recoveryStatus, setRecoveryStatus] = useState(null);
 
   // First-login mandatory password change state
-  const [pendingSession, setPendingSession] = useState(null);
+  const [pendingSession, setPendingSession] = useState(initialPendingSession);
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
@@ -88,6 +65,13 @@ export default function LoginPage({
 
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!initialPendingSession) return;
+    setPendingSession(initialPendingSession);
+    setEmail(initialPendingSession.user?.email || '');
+    setMode('first-login');
+  }, [initialPendingSession]);
 
   const resetMessages = () => {
     setError('');
@@ -114,7 +98,6 @@ export default function LoginPage({
         const session = await onBackendLogin({
           email: trimmedEmail,
           password,
-          role: selectedRole,
         });
         if (session?.mustChangePassword) {
           setPendingSession(session);
@@ -125,55 +108,6 @@ export default function LoginPage({
       } finally {
         setSubmitting(false);
       }
-      return;
-    }
-
-    if (isDevMode && import.meta.env.DEV) {
-      const matchedPreview = DEV_PORTAL_PREVIEWS.find(
-        (item) => item.user.email.toLowerCase() === trimmedEmail.toLowerCase(),
-      );
-      const matchedAccount = userAccounts.find(
-        (acc) => acc.email?.toLowerCase() === trimmedEmail.toLowerCase(),
-      );
-
-      if (!matchedPreview && !matchedAccount) {
-        setError('Invalid email or password.');
-        return;
-      }
-
-      if (password !== DEV_TEST_PASSCODE) {
-        setError('Invalid email or password.');
-        return;
-      }
-
-      if (matchedAccount?.accountStatus === 'Inactive') {
-        setError('This account is inactive. Please contact an administrator.');
-        return;
-      }
-
-      const resolvedRole =
-        matchedPreview?.role ||
-        ACCOUNT_ROLE_TO_PORTAL_KEY[matchedAccount?.role] ||
-        PORTAL_ROLES.EMPLOYEE;
-      const resolvedEmail = matchedPreview?.user.email || matchedAccount?.email;
-      const resolvedName = matchedPreview?.user.name || matchedAccount?.fullName;
-
-      if (matchedAccount?.accountStatus === 'Password Change Required') {
-        setPendingSession({
-          role: resolvedRole,
-          email: resolvedEmail,
-          name: resolvedName,
-          mustChangePassword: true,
-        });
-        setMode('first-login');
-        return;
-      }
-
-      onDevLogin?.({
-        role: resolvedRole,
-        email: resolvedEmail,
-        name: resolvedName,
-      });
       return;
     }
 
@@ -223,8 +157,8 @@ export default function LoginPage({
       setError('Enter your current temporary password.');
       return;
     }
-    if (newPw.length < 8 || !/[A-Z]/.test(newPw) || !/[a-z]/.test(newPw) || !/\d/.test(newPw)) {
-      setError('New password must be at least 8 characters and include uppercase, lowercase, and a number.');
+    if (newPw.length < 12) {
+      setError('New password must be at least 12 characters.');
       return;
     }
     if (newPw !== confirmPw) {
@@ -293,39 +227,7 @@ export default function LoginPage({
               <p className="eyebrow">BizTask Workspace</p>
               <h1>Login to BizTask</h1>
 
-              <div className="role-switcher" role="tablist" aria-label="Portal role">
-                {DEV_PORTAL_PREVIEWS.map((item) => (
-                  <button
-                    key={item.role}
-                    type="button"
-                    role="tab"
-                    aria-selected={selectedRole === item.role}
-                    className={`role-tab${selectedRole === item.role ? ' active' : ''}`}
-                    onClick={() => {
-                      resetMessages();
-                      setSelectedRole(item.role);
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-
-              <select
-                className="role-select"
-                aria-label="Select portal role"
-                value={selectedRole}
-                onChange={(e) => {
-                  resetMessages();
-                  setSelectedRole(e.target.value);
-                }}
-              >
-                {DEV_PORTAL_PREVIEWS.map((item) => (
-                  <option key={item.role} value={item.role}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
+              <p className="eyebrow">Your portal is selected from your registered account role.</p>
 
               <div className="fl">
                 <label htmlFor="login-email">Email address</label>

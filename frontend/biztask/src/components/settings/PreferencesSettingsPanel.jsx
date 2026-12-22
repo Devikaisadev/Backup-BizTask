@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   DATE_FORMAT_OPTIONS,
   TIME_FORMAT_OPTIONS,
@@ -10,15 +10,17 @@ import { DATE_RANGE_OPTIONS } from '../../data/superAdminDashboardData';
  * General regional & display defaults (Date format, Time format, Time zone, Dashboard period).
  * Preserves BizTask brand consistency without extraneous theme customizers.
  */
-export default function PreferencesSettingsPanel({ preferences, onSavePreferences }) {
-  const [form, setForm] = useState(preferences);
+export default function PreferencesSettingsPanel({ preferences, onSavePreferences, apiLoading = false }) {
+  const normalizePreferences = (value) => ({ ...value, timeZone: TIMEZONE_OPTIONS.find((tz) => tz.id === value.timeZone || tz.label === value.timeZone)?.id || value.timeZone });
+  const [form, setForm] = useState(() => normalizePreferences(preferences));
   const [savedMsg, setSavedMsg] = useState('');
+  useEffect(() => setForm(normalizePreferences(preferences)), [preferences]);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    onSavePreferences(form);
-    setSavedMsg('General formatting preferences saved for this session.');
-    setTimeout(() => setSavedMsg(''), 2500);
+    try { await onSavePreferences(form); setSavedMsg('Preferences saved.'); }
+    catch { setSavedMsg('Could not save preferences. Please try again.'); }
+    setTimeout(() => setSavedMsg(''), 3500);
   };
 
   return (
@@ -43,6 +45,14 @@ export default function PreferencesSettingsPanel({ preferences, onSavePreference
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label htmlFor="pref-theme" className="block text-[12px] font-medium text-[#292929] mb-1">Theme</label>
+          <select id="pref-theme" value={form.theme || 'light'} onChange={(e) => setForm((p) => ({ ...p, theme: e.target.value }))} className="h-[40px] w-full rounded-[12px] border border-[#E4E1E0] bg-white px-3 text-[13px]"><option value="light">Light</option><option value="dark">Dark</option><option value="system">System</option></select>
+        </div>
+        <div>
+          <label htmlFor="pref-language" className="block text-[12px] font-medium text-[#292929] mb-1">Language</label>
+          <select id="pref-language" value={form.language || 'en'} onChange={(e) => setForm((p) => ({ ...p, language: e.target.value }))} className="h-[40px] w-full rounded-[12px] border border-[#E4E1E0] bg-white px-3 text-[13px]"><option value="en">English</option><option value="hi">Hindi</option></select>
+        </div>
         <div>
           <label htmlFor="pref-date-fmt" className="block text-[12px] font-medium text-[#292929] mb-1">
             Date Format
@@ -90,8 +100,8 @@ export default function PreferencesSettingsPanel({ preferences, onSavePreference
             className="h-[40px] w-full rounded-[12px] border border-[#E4E1E0] bg-white px-3 text-[13px]"
           >
             {TIMEZONE_OPTIONS.map((tz) => (
-              <option key={tz} value={tz}>
-                {tz}
+              <option key={typeof tz === 'string' ? tz : tz.id} value={typeof tz === 'string' ? tz : tz.id}>
+                {typeof tz === 'string' ? tz : tz.label}
               </option>
             ))}
           </select>
@@ -116,12 +126,20 @@ export default function PreferencesSettingsPanel({ preferences, onSavePreference
         </div>
       </div>
 
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-[#E4E1E0] pt-3">
+        <label className="flex items-center gap-2 text-[12px] text-[#292929]"><input type="checkbox" checked={form.privacy?.showOnlineStatus ?? true} onChange={(e) => setForm((p) => ({ ...p, privacy: { ...p.privacy, showOnlineStatus: e.target.checked } }))} />Show online status</label>
+        <label className="flex items-center gap-2 text-[12px] text-[#292929]"><input type="checkbox" checked={form.privacy?.allowNotifications ?? true} onChange={(e) => setForm((p) => ({ ...p, privacy: { ...p.privacy, allowNotifications: e.target.checked } }))} />Allow notifications</label>
+        <label className="flex items-center gap-2 text-[12px] text-[#292929]"><input type="checkbox" checked={form.dashboard?.showWelcome ?? true} onChange={(e) => setForm((p) => ({ ...p, dashboard: { ...p.dashboard, showWelcome: e.target.checked } }))} />Show dashboard welcome</label>
+        <label className="flex items-center gap-2 text-[12px] text-[#292929]"><input type="checkbox" checked={form.dashboard?.compactMode ?? false} onChange={(e) => setForm((p) => ({ ...p, dashboard: { ...p.dashboard, compactMode: e.target.checked } }))} />Compact dashboard</label>
+      </div>
+
       <div className="flex justify-end border-t border-[#E4E1E0] pt-4">
         <button
           type="submit"
+          disabled={apiLoading}
           className="h-[36px] rounded-[24px] bg-[#292929] px-5 text-[12px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
         >
-          Save Preferences
+          {apiLoading ? 'Saving…' : 'Save Preferences'}
         </button>
       </div>
     </form>

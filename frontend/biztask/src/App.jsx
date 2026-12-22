@@ -10,7 +10,6 @@ import {
 } from './config/mockSession';
 import {
   buildPortalPath,
-  canAccessPortalRoute,
   getPortalHomePath,
   getPortalNavigation,
   parsePortalPathname,
@@ -81,6 +80,7 @@ import LandingPage from './pages/LandingPage';
 import LoginPage from './pages/LoginPage';
 import {
   loginUser,
+  fetchCurrentUser,
   changeUserPassword,
 } from './services/authService';
 import { fetchEmployees } from './services/employeeService';
@@ -89,6 +89,7 @@ import { fetchLeads } from './services/leadService';
 import { fetchMeetings } from './services/meetingService';
 import { fetchContentItems } from './services/contentService';
 import { fetchTasks } from './services/taskService';
+import { deleteNotification as deleteNotificationApi, fetchMySettings, fetchNotifications, fetchUnreadNotificationCount, mapNotification, markNotificationsRead, saveMySettings, updateNotificationRead } from './services/settingsNotificationService';
 import MeetingsPage from './pages/MeetingsPage';
 import MyTasksPage from './pages/MyTasksPage';
 import MyTeamPage from './pages/MyTeamPage';
@@ -106,8 +107,6 @@ import TeamTaskReviewsPage from './pages/TeamTaskReviewsPage';
 import TeamTasksPage from './pages/TeamTasksPage';
 
 const PROFILE_VIEW_ID = '__profile__';
-const IS_DEV_MODE = import.meta.env.DEV;
-const DEV_SESSION_KEY = 'biztask_dev_session';
 
 function readBackendSession() {
   if (typeof window === 'undefined') return null;
@@ -121,18 +120,8 @@ function readBackendSession() {
   }
 }
 
-function readDevSession() {
-  if (!IS_DEV_MODE || typeof window === 'undefined') return null;
-  try {
-    const raw = window.sessionStorage.getItem(DEV_SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
 function getInitialPortalState(authenticatedSession = null) {
-  const effectiveSession = authenticatedSession || readDevSession();
+  const effectiveSession = authenticatedSession;
   if (typeof window === 'undefined') {
     const role = effectiveSession?.role || PORTAL_ROLES.SUPER_ADMIN;
     return {
@@ -143,6 +132,19 @@ function getInitialPortalState(authenticatedSession = null) {
     };
   }
   const parsed = parsePortalPathname(window.location.pathname, PORTAL_ROLES.SUPER_ADMIN);
+  if (effectiveSession?.token) {
+    const role = Object.values(PORTAL_ROLES).includes(effectiveSession.role)
+      ? effectiveSession.role
+      : PORTAL_ROLES.SUPER_ADMIN;
+    const resolved = resolveAuthenticatedPortalRoute(window.location.pathname, role);
+    return {
+      viewType: effectiveSession.mustChangePassword ? 'login' : 'portal',
+      initialRole: role,
+      initialItemId: effectiveSession.mustChangePassword ? 'settings' : resolved.itemId,
+      attendanceInitialTab: resolved.attendanceInitialTab,
+      unauthorizedRoute: resolved.unauthorizedRoute,
+    };
+  }
   if (parsed.viewType === 'landing' || parsed.viewType === 'login' || parsed.viewType === 'not-found') {
     return {
       viewType: parsed.viewType,
@@ -151,46 +153,13 @@ function getInitialPortalState(authenticatedSession = null) {
       unauthorizedRoute: false,
     };
   }
-  if (effectiveSession?.role) {
-    const resolved = resolveAuthenticatedPortalRoute(
-      window.location.pathname,
-      effectiveSession.role,
-    );
-    if (resolved.unauthorizedRoute && window.location.pathname !== resolved.redirectPath) {
-      window.history.replaceState(
-        { activeItemId: resolved.itemId, role: resolved.role },
-        '',
-        resolved.redirectPath,
-      );
-    }
-    return {
-      viewType: 'portal',
-      initialRole: resolved.role,
-      initialItemId: effectiveSession.mustChangePassword ? 'settings' : resolved.itemId,
-      attendanceInitialTab: resolved.attendanceInitialTab,
-      unauthorizedRoute: resolved.unauthorizedRoute,
-    };
-  }
-  // Only allow non-Super-Admin portal previews in development mode; production requires backend auth.
-  if (
-    (parsed.routePortalRole === PORTAL_ROLES.ADMIN ||
-      parsed.routePortalRole === PORTAL_ROLES.TEAM_LEAD ||
-      parsed.routePortalRole === PORTAL_ROLES.EMPLOYEE ||
-      parsed.routePortalRole === PORTAL_ROLES.CLIENT) &&
-    !IS_DEV_MODE
-  ) {
-    return {
-      viewType: 'portal',
-      initialRole: PORTAL_ROLES.SUPER_ADMIN,
-      initialItemId: parsed.itemId,
-      unauthorizedRoute: true,
-    };
+  if (parsed.routePortalRole) {
+    return { viewType: 'login', initialRole: parsed.routePortalRole, initialItemId: 'dashboard', unauthorizedRoute: false };
   }
   return {
-    viewType: 'portal',
-    initialRole: parsed.routePortalRole,
-    initialItemId: parsed.itemId,
-    attendanceInitialTab: parsed.attendanceInitialTab,
+    viewType: 'login',
+    initialRole: PORTAL_ROLES.SUPER_ADMIN,
+    initialItemId: 'dashboard',
     unauthorizedRoute: false,
   };
 }
@@ -199,6 +168,15 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   const [backendSession, setBackendSession] = useState(
     () => authenticatedSession || readBackendSession(),
   );
+  const [isSessionRestoring, setIsSessionRestoring] = useState(() => Boolean((authenticatedSession || readBackendSession())?.token));
+  const [sessionRestoreError, setSessionRestoreError] = useState('');
+  const [pendingPasswordSession, setPendingPasswordSession] = useState(null);
+  const [sessionRestoreAttempt, setSessionRestoreAttempt] = useState(0);
+  const [apiSettings, setApiSettings] = useState(null);
+  const [apiNotifications, setApiNotifications] = useState(null);
+  const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
+  const [settingsApiError, setSettingsApiError] = useState('');
+  const [settingsApiLoading, setSettingsApiLoading] = useState(false);
   const [initialPortal] = useState(() =>
     getInitialPortalState(authenticatedSession || readBackendSession()),
   );
@@ -217,9 +195,11 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     [PORTAL_ROLES.CLIENT]: MOCK_CLIENT_USER,
   });
   const baseUser = usersByRole[activeRole] || MOCK_SUPER_ADMIN_USER;
-  const currentUser = backendSession?.user
-    ? { ...baseUser, ...backendSession.user }
-    : baseUser;
+  const currentUser = {
+    ...baseUser,
+    ...(backendSession?.user || {}),
+    ...(apiSettings?.profile || {}),
+  };
 
   const [organizationSettings, setOrganizationSettings] = useState(
     INITIAL_ORGANIZATION_SETTINGS,
@@ -246,10 +226,32 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     [PORTAL_ROLES.EMPLOYEE]: MOCK_EMPLOYEE_NOTIFICATIONS,
     [PORTAL_ROLES.CLIENT]: MOCK_CLIENT_NOTIFICATIONS,
   });
-  const notifications = notificationsByRole[activeRole] || ENHANCED_MOCK_NOTIFICATIONS;
+  const notifications = apiNotifications || notificationsByRole[activeRole] || ENHANCED_MOCK_NOTIFICATIONS;
   const notificationPrefs =
-    notificationPrefsByRole[activeRole] || INITIAL_NOTIFICATION_PREFERENCES;
-  const generalPrefs = generalPrefsByRole[activeRole] || INITIAL_GENERAL_PREFERENCES;
+    apiSettings?.notificationPreferences || notificationPrefsByRole[activeRole] || INITIAL_NOTIFICATION_PREFERENCES;
+  const generalPrefs = apiSettings?.generalPreferences || generalPrefsByRole[activeRole] || INITIAL_GENERAL_PREFERENCES;
+
+  useEffect(() => {
+    const token = backendSession?.token;
+    if (!token) { setApiSettings(null); setApiNotifications(null); setSettingsApiError(''); return; }
+    let cancelled = false;
+    const load = async () => {
+      setSettingsApiLoading(true);
+      try {
+        const [settings, page, unread] = await Promise.all([fetchMySettings(token), fetchNotifications(token), fetchUnreadNotificationCount(token)]);
+        if (cancelled) return;
+        setApiSettings(settings);
+        setApiNotifications(page.notifications.map(mapNotification));
+        setNotificationUnreadCount(unread);
+        setSettingsApiError('');
+      } catch (error) {
+        if (!cancelled) { setSettingsApiError(error.message); setApiNotifications([]); }
+      } finally { if (!cancelled) setSettingsApiLoading(false); }
+    };
+    load();
+    const timer = window.setInterval(load, 30000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [backendSession?.token]);
   const [logoutNotice, setLogoutNotice] = useState(false);
   const [openTaskCreateSignal, setOpenTaskCreateSignal] = useState(false);
   const [openTaskIdSignal, setOpenTaskIdSignal] = useState(null);
@@ -259,6 +261,45 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   const [employeeAttendanceTab, setEmployeeAttendanceTab] = useState(
     () => initialPortal.attendanceInitialTab || 'today',
   );
+
+  useEffect(() => {
+    const token = backendSession?.token;
+    if (!token) { setIsSessionRestoring(false); return undefined; }
+    let cancelled = false;
+    setIsSessionRestoring(true);
+    setSessionRestoreError('');
+    fetchCurrentUser(token).then((user) => {
+      if (cancelled) return;
+      const restored = { token, role: user.role, mustChangePassword: Boolean(user.mustChangePassword), user: { ...user, name: user.fullName } };
+      setBackendSession(restored);
+      window.localStorage.setItem('biztask_session', JSON.stringify(restored));
+      if (restored.mustChangePassword) {
+        setPendingPasswordSession(restored);
+        setViewType('login');
+        if (window.location.pathname !== '/login') window.history.replaceState({}, '', '/login');
+      } else {
+        setPendingPasswordSession(null);
+        const resolved = resolveAuthenticatedPortalRoute(window.location.pathname, user.role);
+        setActiveRole(resolved.role);
+        setActiveItemId(resolved.itemId);
+        setViewType('portal');
+        setRouteGuardNotice(resolved.unauthorizedRoute);
+        if (window.location.pathname !== resolved.redirectPath) window.history.replaceState({ activeItemId: resolved.itemId, role: resolved.role }, '', resolved.redirectPath);
+      }
+    }).catch((error) => {
+      if (cancelled) return;
+      if (error.status === 401 || error.status === 403) {
+        window.localStorage.removeItem('biztask_session');
+        setBackendSession(null);
+        setPendingPasswordSession(null);
+        setViewType('login');
+        window.history.replaceState({}, '', '/login');
+      } else {
+        setSessionRestoreError(error.message || 'Could not verify your session.');
+      }
+    }).finally(() => { if (!cancelled) setIsSessionRestoring(false); });
+    return () => { cancelled = true; };
+  }, [backendSession?.token, sessionRestoreAttempt]);
 
   useEffect(() => {
     if (
@@ -274,6 +315,11 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
       );
     }
   }, [initialPortal]);
+  useEffect(() => {
+    if (!backendSession?.token && initialPortal.viewType === 'login' && window.location.pathname !== '/login') {
+      window.history.replaceState({}, '', '/login');
+    }
+  }, [backendSession?.token, initialPortal]);
   const [sharedTasks, setSharedTasks] = useState(INITIAL_TASKS);
   const [tasksLoading, setTasksLoading] = useState(false);
   const [tasksLoadError, setTasksLoadError] = useState('');
@@ -759,6 +805,15 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   useEffect(() => {
     const handlePopState = () => {
       const parsed = parsePortalPathname(window.location.pathname, activeRole);
+      if (backendSession?.token) {
+        const resolved = resolveAuthenticatedPortalRoute(window.location.pathname, activeRole);
+        setViewType('portal');
+        setActiveRole(resolved.role);
+        setActiveItemId(resolved.itemId);
+        setRouteGuardNotice(resolved.unauthorizedRoute);
+        if (window.location.pathname !== resolved.redirectPath) window.history.replaceState({ activeItemId: resolved.itemId, role: resolved.role }, '', resolved.redirectPath);
+        return;
+      }
       if (
         parsed.viewType === 'landing' ||
         parsed.viewType === 'login' ||
@@ -768,30 +823,19 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
         setRouteGuardNotice(false);
         return;
       }
-      setViewType('portal');
-      if (parsed.routePortalRole !== activeRole && !IS_DEV_MODE) {
-        if (!canAccessPortalRoute(activeRole, parsed.routePortalRole)) {
-          setRouteGuardNotice(true);
-        }
+      if (parsed.routePortalRole) {
+        setViewType('login');
+        window.history.replaceState({}, '', '/login');
         return;
       }
-      setRouteGuardNotice(false);
-      if (IS_DEV_MODE && parsed.routePortalRole !== activeRole) {
-        setActiveRole(parsed.routePortalRole);
-      }
-      setActiveItemId(parsed.itemId);
-      if (parsed.attendanceInitialTab) {
-        setEmployeeAttendanceTab(parsed.attendanceInitialTab);
-      } else if (parsed.itemId === 'attendance') {
-        setEmployeeAttendanceTab('today');
-      }
+      setViewType('login');
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [activeRole]);
+  }, [activeRole, backendSession?.token]);
 
   const navigateTo = (targetId, options = {}) => {
-    const nextRole = options.portalRole || activeRole;
+    const nextRole = activeRole;
     const nextNavItems = getPortalNavigation(nextRole).items;
     let resolvedTargetId = targetId;
     if (nextRole === PORTAL_ROLES.EMPLOYEE) {
@@ -832,27 +876,6 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
       window.history.pushState({ activeItemId: resolvedTargetId, role: nextRole }, '', targetPath);
     }
-  };
-
-  const handleDevPortalSwitch = (nextRole) => {
-    if (!IS_DEV_MODE) return;
-    if (
-      nextRole !== PORTAL_ROLES.SUPER_ADMIN &&
-      nextRole !== PORTAL_ROLES.ADMIN &&
-      nextRole !== PORTAL_ROLES.TEAM_LEAD &&
-      nextRole !== PORTAL_ROLES.EMPLOYEE &&
-      nextRole !== PORTAL_ROLES.CLIENT
-    ) {
-      return;
-    }
-    const nextItems = getPortalNavigation(nextRole).items;
-    const isAllowedInNextPortal =
-      activeItemId === PROFILE_VIEW_ID || nextItems.some((item) => item.id === activeItemId);
-    const nextItemId = isAllowedInNextPortal ? activeItemId : 'dashboard';
-    setActiveRole(nextRole);
-    setLogoutNotice(false);
-    setRouteGuardNotice(false);
-    navigateTo(nextItemId, { portalRole: nextRole });
   };
 
   const isProfileView = activeItemId === PROFILE_VIEW_ID;
@@ -901,20 +924,22 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
   const handleBackendLogin = async ({ email, password }) => {
+    setSessionRestoreError('');
     const session = await loginUser({ email, password });
-
+    const verifiedRole = session.user.role;
     const normalizedSession = {
       token: session.token,
-      role: PORTAL_ROLES.SUPER_ADMIN,
+      role: verifiedRole,
       mustChangePassword: session.mustChangePassword,
       user: {
         ...session.user,
         name: session.user.fullName,
-        role: PORTAL_ROLES.SUPER_ADMIN,
+        role: verifiedRole,
       },
     };
 
     setBackendSession(normalizedSession);
+    setPendingPasswordSession(session.mustChangePassword ? normalizedSession : null);
     localStorage.setItem(
       'biztask_session',
       JSON.stringify(normalizedSession)
@@ -923,12 +948,13 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     if (!session.mustChangePassword) {
       const resolved = resolveAuthenticatedPortalRoute(
         '/',
-        PORTAL_ROLES.SUPER_ADMIN
+        verifiedRole
       );
 
       setActiveRole(resolved.role);
       setActiveItemId(resolved.itemId);
       setViewType('portal');
+      window.history.replaceState({ activeItemId: resolved.itemId, role: resolved.role }, '', resolved.redirectPath);
     }
 
     return normalizedSession;
@@ -947,43 +973,25 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
 
     const updatedSession = {
       ...session,
+      user: { ...session.user, mustChangePassword: false },
       mustChangePassword: false,
     };
 
     setBackendSession(updatedSession);
+    setPendingPasswordSession(null);
+    localStorage.setItem('biztask_session', JSON.stringify(updatedSession));
 
     const resolved = resolveAuthenticatedPortalRoute(
       '/',
-      PORTAL_ROLES.SUPER_ADMIN
+      updatedSession.role
     );
 
     setActiveRole(resolved.role);
     setActiveItemId(resolved.itemId);
     setViewType('portal');
+    window.history.replaceState({ activeItemId: resolved.itemId, role: resolved.role }, '', resolved.redirectPath);
 
     return updatedSession;
-  };
-
-  const handleDevLogin = ({ role, email, name }) => {
-    if (!IS_DEV_MODE) return;
-    try {
-      window.sessionStorage.setItem(DEV_SESSION_KEY, JSON.stringify({ role, email, name }));
-    } catch {
-      // ignore storage errors
-    }
-    const resolved = resolveAuthenticatedPortalRoute('/', role);
-    setActiveRole(resolved.role);
-    setActiveItemId(resolved.itemId);
-    setViewType('portal');
-    setLogoutNotice(false);
-    setRouteGuardNotice(false);
-    if (typeof window !== 'undefined' && window.location.pathname !== resolved.redirectPath) {
-      window.history.pushState(
-        { activeItemId: resolved.itemId, role: resolved.role },
-        '',
-        resolved.redirectPath,
-      );
-    }
   };
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -995,15 +1003,31 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     )
     : [];
 
-  const handleMarkAllRead = () => {
+  const handleMarkAllRead = async () => {
+    if (backendSession?.token) {
+      try {
+        await markNotificationsRead(backendSession.token);
+        setApiNotifications((items) => (items || []).map((item) => ({ ...item, unread: false })));
+        setNotificationUnreadCount(0);
+      } catch (error) { setSettingsApiError(error.message); }
+      return;
+    }
     setNotificationsByRole((prev) => ({
       ...prev,
       [activeRole]: (prev[activeRole] || []).map((n) => ({ ...n, unread: false })),
     }));
   };
 
-  const handleSelectNotification = (item) => {
+  const handleSelectNotification = async (item) => {
     if (!item) return;
+    if (backendSession?.token && item.unread) {
+      try {
+        await updateNotificationRead(backendSession.token, item.id, true);
+        setApiNotifications((items) => (items || []).map((n) => n.id === item.id ? { ...n, unread: false } : n));
+        setNotificationUnreadCount((count) => Math.max(0, count - 1));
+      } catch (error) { setSettingsApiError(error.message); }
+    }
+    if (backendSession?.token) return;
     setNotificationsByRole((prev) => ({
       ...prev,
       [activeRole]: (prev[activeRole] || []).map((n) =>
@@ -1037,46 +1061,40 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     navigateTo('settings', { section: 'notifications' });
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('biztask_session');
-    setBackendSession(null);
+  const saveSettings = async (patch) => {
+    if (!backendSession?.token) return null;
+    setSettingsApiError('');
+    try {
+      const saved = await saveMySettings(backendSession.token, patch);
+      setApiSettings(saved);
+      return saved;
+    } catch (error) { setSettingsApiError(error.message); throw error; }
+  };
+  const handleDeleteNotification = async (item) => {
+    if (!backendSession?.token) return;
+    try {
+      await deleteNotificationApi(backendSession.token, item.id);
+      setApiNotifications((items) => (items || []).filter((n) => n.id !== item.id));
+      if (item.unread) setNotificationUnreadCount((count) => Math.max(0, count - 1));
+    } catch (error) { setSettingsApiError(error.message); }
+  };
 
-    setLogoutNotice(true);
-    appendDemoActivity({
-      module: 'Authentication',
-      moduleRouteId: 'dashboard',
-      activityType: 'Login & Auth',
-      actionDescription: `Triggered mock ${currentUser.roleTitle} portal logout check.`,
-      relatedEntityId:
-        activeRole === PORTAL_ROLES.ADMIN
-          ? 'SES-ADM-20261218'
-          : activeRole === PORTAL_ROLES.TEAM_LEAD
-            ? 'SES-TL-20261218'
-            : 'SES-20261218-01',
-      outcome: 'Success',
-      updatedValues: { logoutAction: 'Mock demonstration event' },
-    });
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage.removeItem('biztask_session');
-      } catch {
-        // ignore
-      }
-    }
+  const handleLogout = () => {
+    window.localStorage.removeItem('biztask_session');
     setBackendSession(null);
-    if (IS_DEV_MODE && typeof window !== 'undefined') {
-      try {
-        window.sessionStorage.removeItem(DEV_SESSION_KEY);
-      } catch {
-        // ignore
-      }
-    }
+    setSessionRestoreError('');
+    setPendingPasswordSession(null);
+    setLogoutNotice(false);
+    setRouteGuardNotice(false);
+    setViewType('login');
+    window.history.replaceState({}, '', '/login');
     if (typeof onSessionLogout === 'function') {
       onSessionLogout();
-    } else {
-      navigatePublic('/login');
     }
   };
+
+  if (isSessionRestoring) return <div className="min-h-screen grid place-items-center bg-[#F8F8F6] text-[13px] text-[#52524E]" role="status">Verifying your BizTask session…</div>;
+  if (sessionRestoreError) return <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-[#F8F8F6] p-6 text-center"><p role="alert" className="text-[13px] text-[#8E2A2A]">{sessionRestoreError}</p><div className="flex gap-2"><button type="button" className="rounded-full bg-[#292929] px-4 py-2 text-[12px] font-medium text-white" onClick={() => setSessionRestoreAttempt((attempt) => attempt + 1)}>Retry session check</button><button type="button" className="rounded-full border border-[#E4E1E0] px-4 py-2 text-[12px] font-medium" onClick={handleLogout}>Log out</button></div></div>;
 
   if (viewType === 'landing') {
     return <LandingPage onLoginClick={() => navigatePublic('/login')} />;
@@ -1085,12 +1103,10 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   if (viewType === 'login') {
     return (
       <LoginPage
-        isDevMode={IS_DEV_MODE}
-        userAccounts={sharedUserAccounts}
-        onBackHome={() => navigatePublic('/')}
-        onDevLogin={handleDevLogin}
+        onBackHome={pendingPasswordSession ? undefined : () => navigatePublic('/')}
         onBackendLogin={handleBackendLogin}
         onBackendFirstLoginPasswordChange={handleBackendFirstLoginPasswordChange}
+        initialPendingSession={pendingPasswordSession}
       />
     );
   }
@@ -1139,16 +1155,14 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
       notifications={notifications}
+      unreadNotificationCount={backendSession?.token ? notificationUnreadCount : undefined}
+      notificationsLoading={settingsApiLoading && Boolean(backendSession?.token)}
       onMarkAllRead={handleMarkAllRead}
       onSelectNotification={handleSelectNotification}
+      onDeleteNotification={handleDeleteNotification}
       onViewAllNotifications={handleViewAllNotifications}
       onOpenProfile={() => navigateTo(PROFILE_VIEW_ID)}
       onLogout={handleLogout}
-      devPortalSwitch={
-        IS_DEV_MODE
-          ? { activeRole, onSwitchRole: handleDevPortalSwitch }
-          : null
-      }
     >
       {routeGuardNotice && (
         <div
@@ -1296,7 +1310,12 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             notifications={notifications}
             notificationPreferences={notificationPrefs}
             generalPreferences={generalPrefs}
+            apiLoading={settingsApiLoading}
+            apiError={settingsApiError}
+            unreadNotificationCount={backendSession?.token ? notificationUnreadCount : undefined}
+            onDeleteNotification={handleDeleteNotification}
             onSaveProfile={(nextFields) => {
+              if (backendSession?.token) return saveSettings({ profile: { name: nextFields.name, email: nextFields.email, phone: nextFields.phone, avatarUrl: nextFields.avatarUrl } });
               const mergedUser = { ...currentUser, ...nextFields };
               setUsersByRole((prev) => ({
                 ...prev,
@@ -1312,6 +1331,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
               });
             }}
             onToggleNotificationPreference={(prefId, channel) => {
+              if (backendSession?.token) { const next = notificationPrefs.map((pref) => pref.id === prefId && !pref.mandatory ? { ...pref, [channel]: !pref[channel] } : pref); return saveSettings({ notificationPreferences: next }); }
               setNotificationPrefsByRole((prev) => ({
                 ...prev,
                 [activeRole]: (prev[activeRole] || []).map((pref) =>
@@ -1324,6 +1344,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             onMarkAllRead={handleMarkAllRead}
             onSelectNotification={handleSelectNotification}
             onSaveGeneralPreferences={(nextPrefs) => {
+              if (backendSession?.token) return saveSettings({ generalPreferences: nextPrefs });
               setGeneralPrefsByRole((prev) => ({
                 ...prev,
                 [activeRole]: nextPrefs,
@@ -1476,7 +1497,12 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             notifications={notifications}
             notificationPreferences={notificationPrefs}
             generalPreferences={generalPrefs}
+            apiLoading={settingsApiLoading}
+            apiError={settingsApiError}
+            unreadNotificationCount={backendSession?.token ? notificationUnreadCount : undefined}
+            onDeleteNotification={handleDeleteNotification}
             onSaveProfile={(nextFields) => {
+              if (backendSession?.token) return saveSettings({ profile: { name: nextFields.name, email: nextFields.email, phone: nextFields.phone, avatarUrl: nextFields.avatarUrl } });
               const mergedUser = { ...currentUser, ...nextFields };
               setUsersByRole((prev) => ({
                 ...prev,
@@ -1508,6 +1534,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
               });
             }}
             onToggleNotificationPreference={(prefId, channel) => {
+              if (backendSession?.token) { const next = notificationPrefs.map((pref) => pref.id === prefId && !pref.mandatory ? { ...pref, [channel]: !pref[channel] } : pref); return saveSettings({ notificationPreferences: next }); }
               setNotificationPrefsByRole((prev) => ({
                 ...prev,
                 [activeRole]: (prev[activeRole] || []).map((pref) =>
@@ -1520,6 +1547,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             onMarkAllRead={handleMarkAllRead}
             onSelectNotification={handleSelectNotification}
             onSaveGeneralPreferences={(nextPrefs) => {
+              if (backendSession?.token) return saveSettings({ generalPreferences: nextPrefs });
               setGeneralPrefsByRole((prev) => ({
                 ...prev,
                 [activeRole]: nextPrefs,
@@ -1701,7 +1729,12 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             notifications={notifications}
             notificationPreferences={notificationPrefs}
             generalPreferences={generalPrefs}
+            apiLoading={settingsApiLoading}
+            apiError={settingsApiError}
+            unreadNotificationCount={backendSession?.token ? notificationUnreadCount : undefined}
+            onDeleteNotification={handleDeleteNotification}
             onSaveProfile={(nextFields) => {
+              if (backendSession?.token) return saveSettings({ profile: { name: nextFields.name, email: nextFields.email, phone: nextFields.phone, avatarUrl: nextFields.avatarUrl } });
               const mergedUser = { ...currentUser, ...nextFields };
               setUsersByRole((prev) => ({
                 ...prev,
@@ -1733,6 +1766,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
               });
             }}
             onToggleNotificationPreference={(prefId, channel) => {
+              if (backendSession?.token) { const next = notificationPrefs.map((pref) => pref.id === prefId && !pref.mandatory ? { ...pref, [channel]: !pref[channel] } : pref); return saveSettings({ notificationPreferences: next }); }
               setNotificationPrefsByRole((prev) => ({
                 ...prev,
                 [activeRole]: (prev[activeRole] || []).map((pref) =>
@@ -1745,6 +1779,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             onMarkAllRead={handleMarkAllRead}
             onSelectNotification={handleSelectNotification}
             onSaveGeneralPreferences={(nextPrefs) => {
+              if (backendSession?.token) return saveSettings({ generalPreferences: nextPrefs });
               setGeneralPrefsByRole((prev) => ({
                 ...prev,
                 [activeRole]: nextPrefs,
@@ -1806,7 +1841,12 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             notifications={notifications}
             notificationPreferences={notificationPrefs}
             generalPreferences={generalPrefs}
+            apiLoading={settingsApiLoading}
+            apiError={settingsApiError}
+            unreadNotificationCount={backendSession?.token ? notificationUnreadCount : undefined}
+            onDeleteNotification={handleDeleteNotification}
             onSaveProfile={(nextFields) => {
+              if (backendSession?.token) return saveSettings({ profile: { name: nextFields.name, email: nextFields.email, phone: nextFields.phone, avatarUrl: nextFields.avatarUrl } });
               const mergedUser = { ...currentUser, ...nextFields };
               setUsersByRole((prev) => ({
                 ...prev,
@@ -1838,6 +1878,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
               });
             }}
             onToggleNotificationPreference={(prefId, channel) => {
+              if (backendSession?.token) { const next = notificationPrefs.map((pref) => pref.id === prefId && !pref.mandatory ? { ...pref, [channel]: !pref[channel] } : pref); return saveSettings({ notificationPreferences: next }); }
               setNotificationPrefsByRole((prev) => ({
                 ...prev,
                 [activeRole]: (prev[activeRole] || []).map((pref) =>
@@ -1850,6 +1891,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             onMarkAllRead={handleMarkAllRead}
             onSelectNotification={handleSelectNotification}
             onSaveGeneralPreferences={(nextPrefs) => {
+              if (backendSession?.token) return saveSettings({ generalPreferences: nextPrefs });
               setGeneralPrefsByRole((prev) => ({
                 ...prev,
                 [activeRole]: nextPrefs,
@@ -2084,6 +2126,10 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           notifications={notifications}
           notificationPreferences={notificationPrefs}
           generalPreferences={generalPrefs}
+          apiLoading={settingsApiLoading}
+          apiError={settingsApiError}
+          unreadNotificationCount={backendSession?.token ? notificationUnreadCount : undefined}
+          onDeleteNotification={handleDeleteNotification}
           userAccounts={sharedUserAccounts}
           employees={sharedEmployees}
           teams={sharedTeams}
@@ -2094,6 +2140,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           onCreateUserAccount={handleCreateUserAccount}
           onUserAccountAction={handleUserAccountAction}
           onSaveProfile={(nextFields) => {
+            if (backendSession?.token) return saveSettings({ profile: { name: nextFields.name, email: nextFields.email, phone: nextFields.phone, avatarUrl: nextFields.avatarUrl } });
             const mergedUser = { ...currentUser, ...nextFields };
             setUsersByRole((prev) => ({
               ...prev,
@@ -2136,6 +2183,10 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             });
           }}
           onToggleNotificationPreference={(prefId, channel) => {
+            if (backendSession?.token) {
+              const next = notificationPrefs.map((pref) => pref.id === prefId && !pref.mandatory ? { ...pref, [channel]: !pref[channel] } : pref);
+              return saveSettings({ notificationPreferences: next });
+            }
             setNotificationPrefsByRole((prev) => ({
               ...prev,
               [activeRole]: (prev[activeRole] || []).map((pref) =>
@@ -2148,6 +2199,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           onMarkAllRead={handleMarkAllRead}
           onSelectNotification={handleSelectNotification}
           onSaveGeneralPreferences={(nextPrefs) => {
+            if (backendSession?.token) return saveSettings({ generalPreferences: nextPrefs });
             setGeneralPrefsByRole((prev) => ({
               ...prev,
               [activeRole]: nextPrefs,

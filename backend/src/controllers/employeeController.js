@@ -1,13 +1,8 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import pg from 'pg';
 import 'dotenv/config';
-
-const { Pool } = pg;
-
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-});
+import { recordActivity } from '../services/activityLogService.js';
+import pool from '../config/postgres.js';
 
 const PROTECTED_ROLES = new Set(['Super Admin', 'Admin']);
 const ALLOWED_OPERATIONAL_ROLES = new Set(['Employee', 'Team Lead']);
@@ -299,6 +294,12 @@ export const createEmployee = async (req, res) => {
 
     await client.query('COMMIT');
 
+    recordActivity(req, {
+      module: 'Users', action: 'user_created', entityId: employeeCode,
+      description: `Created user account for ${trimmedName}.`,
+      newValue: { userId, employeeCode, fullName: trimmedName, role: requestedRole, status: 'Active', teamId: teamId || null },
+    });
+
     return res.status(201).json({
       success: true,
       message: 'Employee added successfully.',
@@ -473,6 +474,13 @@ export const updateEmployee = async (req, res) => {
 
     await client.query('COMMIT');
 
+    recordActivity(req, {
+      module: 'Users', action: 'user_updated', entityId: employeeCode,
+      description: `Updated user account for ${trimmedName}.`,
+      oldValue: { fullName: existing.full_name, role: existing.role, teamId: existing.team_id, status: existing.status },
+      newValue: { fullName: trimmedName, role: requestedRole, teamId: teamId || null, status: existing.status },
+    });
+
     return res.status(200).json({
       success: true,
       message: 'Employee updated successfully.',
@@ -555,6 +563,12 @@ export const updateEmployeeStatus = async (req, res) => {
     }
 
     await client.query('COMMIT');
+
+    recordActivity(req, {
+      module: 'Users', action: 'user_status_changed', entityId: employeeCode,
+      description: `Changed account status to ${nextStatus}.`,
+      oldValue: { status: existing.status }, newValue: { status: nextStatus },
+    });
 
     return res.status(200).json({
       success: true,
@@ -646,6 +660,12 @@ export const updateEmployeeRole = async (req, res) => {
     }
 
     await client.query('COMMIT');
+
+    recordActivity(req, {
+      module: 'Users', action: 'user_role_changed', entityId: employeeCode,
+      description: `Changed operational role to ${nextRole}.`,
+      oldValue: { role: existing.role }, newValue: { role: nextRole },
+    });
 
     return res.status(200).json({
       success: true,

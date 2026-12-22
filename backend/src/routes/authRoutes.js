@@ -3,6 +3,7 @@ import express from 'express';
 import {
   login,
   changePassword,
+  getCurrentUser,
 } from '../controllers/authController.js';
 
 import { verifyToken } from '../middleware/authMiddleware.js';
@@ -21,5 +22,6 @@ const loginLimiter = rateLimit({
 });
 
 router.post('/login', loginLimiter, login);
+router.get('/me', verifyToken, getCurrentUser);
 router.post('/change-password', verifyToken, changePassword);
 export default router;

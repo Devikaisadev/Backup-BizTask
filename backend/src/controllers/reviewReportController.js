@@ -1,10 +1,9 @@
-import pg from 'pg';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import 'dotenv/config';
-
-const { Pool } = pg;
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+import { recordActivity } from '../services/activityLogService.js';
+import { notifyEmployeeCode } from '../services/notificationService.js';
+import pool from '../config/postgres.js';
 let initialized;
 const initializeTable = () => (initialized ||= pool.query(`
   CREATE TABLE IF NOT EXISTS daily_report_reviews (
@@ -73,6 +72,7 @@ export const saveDailyReportReview = async (req, res) => {
       `, [req.user.id, employeeId]);
       if (!authorized.rowCount) return res.status(403).json({ success: false, message: 'Team leads can review reports only for their direct reports.' });
     }
+    const previous = await pool.query('SELECT employee_id, report_date, reviewer_name, note FROM daily_report_reviews WHERE report_id=$1', [reportId]);
     const result = await pool.query(`
       INSERT INTO daily_report_reviews (report_id, employee_id, report_date, reviewer_id, reviewer_name, note)
       VALUES ($1,$2,$3,$4,$5,$6)
@@ -81,6 +81,13 @@ export const saveDailyReportReview = async (req, res) => {
         reviewed_at=NOW(), updated_at=NOW()
       RETURNING *
     `, [reportId, employeeId, reportDate, req.user?.id || null, reviewerName, note]);
+    recordActivity(req, {
+      module: 'Reviews', action: previous.rowCount ? 'daily_report_review_updated' : 'daily_report_review_created', entityId: reportId,
+      description: `${previous.rowCount ? 'Updated' : 'Added'} a daily report review for ${employeeId}.`,
+      oldValue: previous.rows[0] || null,
+      newValue: { employeeId, reportDate, reviewerName, note },
+    });
+    notifyEmployeeCode(employeeId, { type: 'review_completed', title: 'Daily report reviewed', body: `Your daily report for ${reportDate} was reviewed.`, module: 'Reviews', entityId: reportId, targetRoute: 'reviews-reports', excludeUserId: req.user?.id, dedupeKey: `review:${reportId}:${result.rows[0].updated_at}` });
     return res.json({ success: true, review: mapRow(result.rows[0]) });
   } catch (error) {
     console.error('Save daily report review error:', error);
