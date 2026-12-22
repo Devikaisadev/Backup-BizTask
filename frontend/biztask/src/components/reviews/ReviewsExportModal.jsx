@@ -19,7 +19,7 @@ export default function ReviewsExportModal({
   employees,
   teams,
   onClose,
-  onExportDemo,
+  onExport,
 }) {
   if (!isOpen) return null;
   return (
@@ -29,7 +29,7 @@ export default function ReviewsExportModal({
       employees={employees}
       teams={teams}
       onClose={onClose}
-      onExportDemo={onExportDemo}
+      onExport={onExport}
     />
   );
 }
@@ -39,7 +39,7 @@ function ReviewsExportModalContent({
   employees,
   teams,
   onClose,
-  onExportDemo,
+  onExport,
 }) {
   const [reportCategory, setReportCategory] = useState(initialCategory);
   const [period, setPeriod] = useState('weekly');
@@ -50,6 +50,7 @@ function ReviewsExportModalContent({
   const [employeeId, setEmployeeId] = useState('all');
   const [format, setFormat] = useState('xlsx');
   const [error, setError] = useState('');
+  const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
     const handleEsc = (e) => {
@@ -83,7 +84,7 @@ function ReviewsExportModalContent({
     }
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!startDate || !endDate || endDate < startDate) {
       setError('Select a valid date range.');
@@ -92,17 +93,16 @@ function ReviewsExportModalContent({
     const categoryObj =
       REPORT_CATEGORIES.find((c) => c.id === reportCategory) || REPORT_CATEGORIES[0];
 
-    onExportDemo({
-      reportLabel: categoryObj.label,
-      period,
-      startDate,
-      endDate,
-      department,
-      teamId,
-      employeeId,
-      format,
-    });
-    onClose();
+    setIsExporting(true);
+    setError('');
+    try {
+      await onExport({ category: reportCategory, reportLabel: categoryObj.label, period, startDate, endDate, department, teamId, employeeId, format });
+      onClose();
+    } catch (exportError) {
+      setError(exportError.message || 'Failed to download report.');
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (
@@ -126,7 +126,7 @@ function ReviewsExportModalContent({
           <div>
             <h3 className="text-[17px] font-semibold text-[#292929]">Export Reviews & Reports</h3>
             <p className="mt-0.5 text-[12px] text-[#666662]">
-              Prepared for backend ExcelJS (.xlsx) and PDFKit (.pdf) report generation.
+              Download a report generated from saved review records.
             </p>
           </div>
           <button
@@ -279,8 +279,7 @@ function ReviewsExportModalContent({
         {error && <p className="text-[11px] text-[#8E2A2A]">{error}</p>}
 
         <p className="rounded-[12px] border border-[#E4E1E0] bg-[#F8F8F6] px-3 py-2 text-[11px] text-[#52524E]">
-          Demo Mode: Prepares export request payload for backend report generation; live files
-          download once ExcelJS / PDFKit endpoints are connected.
+          Your selected date range and staff filters are included in the downloaded report.
         </p>
 
         <div className="flex items-center justify-end gap-2">
@@ -293,10 +292,11 @@ function ReviewsExportModalContent({
           </button>
           <button
             type="submit"
+            disabled={isExporting}
             className="inline-flex h-[36px] items-center gap-1.5 rounded-[24px] bg-[#292929] px-5 text-[12px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
           >
             <IconUpload className="w-[13px] h-[13px] text-[#F5D66F]" />
-            <span>Prepare {format.toUpperCase()} Report</span>
+            <span>{isExporting ? 'Generating…' : `Download ${format.toUpperCase()} Report`}</span>
           </button>
         </div>
       </form>

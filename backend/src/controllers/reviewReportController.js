@@ -1,0 +1,174 @@
+import pg from 'pg';
+import ExcelJS from 'exceljs';
+import PDFDocument from 'pdfkit';
+import 'dotenv/config';
+
+const { Pool } = pg;
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+let initialized;
+const initializeTable = () => (initialized ||= pool.query(`
+  CREATE TABLE IF NOT EXISTS daily_report_reviews (
+    report_id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL,
+    report_date DATE NOT NULL,
+    reviewer_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    reviewer_name TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    reviewed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS daily_report_reviews_date_idx ON daily_report_reviews (report_date);
+`));
+
+const mapRow = (row) => ({
+  reportId: row.report_id,
+  employeeId: row.employee_id,
+  reportDate: row.report_date instanceof Date ? row.report_date.toISOString().slice(0, 10) : String(row.report_date).slice(0, 10),
+  reviewerId: row.reviewer_id,
+  reviewerName: row.reviewer_name,
+  note: row.note,
+  reviewedAt: row.reviewed_at,
+});
+
+const canReview = (role) => ['super_admin', 'admin', 'team_lead'].includes(role);
+
+export const listDailyReportReviews = async (req, res) => {
+  if (!canReview(req.user?.role)) return res.status(403).json({ success: false, message: 'Only administrators and team leads can view daily report reviews.' });
+  try {
+    await initializeTable();
+    const result = req.user.role === 'team_lead'
+      ? await pool.query(`
+          SELECT review.* FROM daily_report_reviews review
+          JOIN employees target ON target.employee_code=review.employee_id
+          JOIN employees reviewer ON reviewer.user_id=$1
+          WHERE target.reporting_manager_id=reviewer.employee_code
+          ORDER BY review.report_date DESC, review.reviewed_at DESC
+        `, [req.user.id])
+      : await pool.query('SELECT * FROM daily_report_reviews ORDER BY report_date DESC, reviewed_at DESC');
+    return res.json({ success: true, reviews: result.rows.map(mapRow) });
+  } catch (error) {
+    console.error('List daily report reviews error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load daily report reviews.' });
+  }
+};
+
+export const saveDailyReportReview = async (req, res) => {
+  if (!canReview(req.user?.role)) return res.status(403).json({ success: false, message: 'Only administrators and team leads can review daily reports.' });
+  const reportId = String(req.params.reportId || '').trim();
+  const employeeId = String(req.body?.employeeId || '').trim();
+  const reportDate = String(req.body?.reportDate || '').trim();
+  const reviewerName = String(req.body?.reviewerName || '').trim();
+  const note = String(req.body?.note || '').trim();
+  if (!reportId || !employeeId || !/^\d{4}-\d{2}-\d{2}$/.test(reportDate) || !reviewerName || !note) {
+    return res.status(400).json({ success: false, message: 'Report, employee, date, reviewer, and review note are required.' });
+  }
+  try {
+    await initializeTable();
+    if (req.user.role === 'team_lead') {
+      const authorized = await pool.query(`
+        SELECT 1 FROM employees target
+        JOIN employees reviewer ON reviewer.user_id=$1
+        WHERE target.employee_code=$2 AND target.reporting_manager_id=reviewer.employee_code
+      `, [req.user.id, employeeId]);
+      if (!authorized.rowCount) return res.status(403).json({ success: false, message: 'Team leads can review reports only for their direct reports.' });
+    }
+    const result = await pool.query(`
+      INSERT INTO daily_report_reviews (report_id, employee_id, report_date, reviewer_id, reviewer_name, note)
+      VALUES ($1,$2,$3,$4,$5,$6)
+      ON CONFLICT (report_id) DO UPDATE SET employee_id=EXCLUDED.employee_id, report_date=EXCLUDED.report_date,
+        reviewer_id=EXCLUDED.reviewer_id, reviewer_name=EXCLUDED.reviewer_name, note=EXCLUDED.note,
+        reviewed_at=NOW(), updated_at=NOW()
+      RETURNING *
+    `, [reportId, employeeId, reportDate, req.user?.id || null, reviewerName, note]);
+    return res.json({ success: true, review: mapRow(result.rows[0]) });
+  } catch (error) {
+    console.error('Save daily report review error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to save daily report review.' });
+  }
+};
+
+const EXPORT_CATEGORIES = new Set(['task-reviews', 'daily-reports', 'client-feedback']);
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const fetchExportRows = async (category, filters, user) => {
+  const { startDate, endDate, department, teamId, employeeId } = filters;
+  const taskFilters = [`COALESCE(t."dueDate"::date, t."startDate"::date) BETWEEN $1::date AND $2::date`];
+  const params = [startDate, endDate];
+  if (department && department !== 'all') { params.push(department); taskFilters.push(`t.department = $${params.length}`); }
+  if (teamId && teamId !== 'all') { params.push(teamId); taskFilters.push(`(t."teamId"::text = $${params.length} OR EXISTS (SELECT 1 FROM employees filter_employee WHERE filter_employee.team_id=$${params.length} AND filter_employee.full_name=t."assignedEmployee"))`); }
+  if (employeeId && employeeId !== 'all') { params.push(employeeId); taskFilters.push(`(t."assignedEmployee" = $${params.length} OR EXISTS (SELECT 1 FROM employees filter_employee WHERE filter_employee.employee_code=$${params.length} AND filter_employee.full_name=t."assignedEmployee"))`); }
+  if (user.role === 'team_lead') {
+    params.push(user.id);
+    taskFilters.push(`EXISTS (SELECT 1 FROM employees reviewer JOIN employees target ON target.reporting_manager_id=reviewer.employee_code WHERE reviewer.user_id=$${params.length} AND target.full_name=t."assignedEmployee")`);
+  }
+
+  if (category === 'daily-reports') {
+    const reviewParams = [startDate, endDate];
+    let scope = '';
+    if (user.role === 'team_lead') {
+      reviewParams.push(user.id);
+      scope = ` AND EXISTS (SELECT 1 FROM employees reviewer JOIN employees target ON target.reporting_manager_id=reviewer.employee_code WHERE reviewer.user_id=$3 AND target.employee_code=review.employee_id)`;
+    }
+    if (employeeId && employeeId !== 'all') { reviewParams.push(employeeId); scope += ` AND review.employee_id=$${reviewParams.length}`; }
+    const result = await pool.query(`SELECT review.report_id, review.employee_id, review.report_date, review.reviewer_name, review.note, review.reviewed_at FROM daily_report_reviews review WHERE review.report_date BETWEEN $1::date AND $2::date${scope} ORDER BY review.report_date DESC`, reviewParams);
+    return { headers: ['Report ID', 'Employee ID', 'Report Date', 'Reviewer', 'Review Note', 'Reviewed At'], rows: result.rows.map((row) => [row.report_id, row.employee_id, row.report_date, row.reviewer_name, row.note, row.reviewed_at]) };
+  }
+
+  const selection = category === 'client-feedback'
+    ? `t."taskId" AS task_id, t."clientName" AS client, t."projectName" AS project, t.title, t.status, t."reviewHistory" AS review_history, t."dueDate" AS report_date`
+    : `t."taskId" AS task_id, t.title, t.department, t."assignedEmployee" AS employee, t."clientName" AS client, t."projectName" AS project, t.status, t."reviewHistory" AS review_history, t."dueDate" AS report_date`;
+  const result = await pool.query(`SELECT ${selection} FROM tasks t WHERE ${taskFilters.join(' AND ')} ORDER BY t."dueDate" DESC`, params);
+  if (category === 'client-feedback') {
+    const rows = result.rows.flatMap((task) => {
+      const history = Array.isArray(task.review_history) ? task.review_history : [];
+      const feedback = history.filter((entry) => entry?.decision || entry?.note);
+      return (feedback.length ? feedback : (['client_review', 'completed', 'changes_requested'].includes(String(task.status).toLowerCase()) ? [{ decision: task.status, note: '' }] : []))
+        .map((entry) => [task.task_id, task.client || '', task.project || '', task.title, entry.decision || task.status, entry.reviewer || '', entry.timestamp || task.report_date, entry.note || '']);
+    });
+    return { headers: ['Task ID', 'Client', 'Project', 'Deliverable', 'Outcome', 'Reviewer', 'Date', 'Feedback'], rows };
+  }
+  return { headers: ['Task ID', 'Title', 'Department', 'Employee', 'Client', 'Project', 'Status', 'Review History', 'Due Date'], rows: result.rows.map((task) => [task.task_id, task.title, task.department, task.employee, task.client, task.project, task.status, JSON.stringify(task.review_history || []), task.report_date]) };
+};
+
+export const exportReviewReport = async (req, res) => {
+  if (!canReview(req.user?.role)) return res.status(403).json({ success: false, message: 'Only administrators and team leads can export review reports.' });
+  const { category, format, startDate, endDate, department, teamId, employeeId } = req.query;
+  if (!EXPORT_CATEGORIES.has(category) || !['pdf', 'xlsx'].includes(format) || !DATE_RE.test(startDate || '') || !DATE_RE.test(endDate || '') || endDate < startDate) {
+    return res.status(400).json({ success: false, message: 'Valid category, format, and date range are required.' });
+  }
+  try {
+    await initializeTable();
+    const report = await fetchExportRows(category, { startDate, endDate, department, teamId, employeeId }, req.user);
+    const filename = `${category}-report-${startDate}-to-${endDate}.${format}`;
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    if (format === 'xlsx') {
+      res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('Report');
+      sheet.addRow(report.headers);
+      sheet.getRow(1).font = { bold: true };
+      report.rows.forEach((row) => sheet.addRow(row.map((value) => value instanceof Date ? value : (value ?? ''))));
+      sheet.columns = report.headers.map((header, index) => ({ header, key: String(index), width: Math.min(42, Math.max(14, header.length + 3)) }));
+      await workbook.xlsx.write(res);
+      return res.end();
+    }
+    res.type('application/pdf');
+    const doc = new PDFDocument({ margin: 36, size: 'A4', layout: 'landscape' });
+    doc.pipe(res);
+    doc.fontSize(16).text(`${category.replaceAll('-', ' ')} report`, { continued: false });
+    doc.moveDown(0.4).fontSize(9).text(`Date range: ${startDate} to ${endDate}  |  Records: ${report.rows.length}`);
+    doc.moveDown();
+    report.rows.forEach((row, index) => {
+      if (doc.y > 510) doc.addPage();
+      doc.fontSize(9).font('Helvetica-Bold').text(`${index + 1}. ${String(row[0] ?? '')}`);
+      doc.font('Helvetica').fontSize(8).text(report.headers.slice(1).map((header, column) => `${header}: ${row[column + 1] instanceof Date ? row[column + 1].toISOString().slice(0, 10) : row[column + 1] ?? ''}`).join('  |  '), { width: 770 });
+      doc.moveDown(0.6);
+    });
+    doc.end();
+  } catch (error) {
+    console.error('Export review report error:', error);
+    if (!res.headersSent) return res.status(500).json({ success: false, message: 'Failed to generate report export.' });
+    res.end();
+  }
+};

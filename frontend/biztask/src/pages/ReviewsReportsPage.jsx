@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import KpiCard from '../components/dashboard/KpiCard';
 import {
   IconAttendance,
@@ -19,6 +19,8 @@ import SubmissionDetailsDrawer from '../components/reviews/SubmissionDetailsDraw
 import TaskReviewsView from '../components/reviews/TaskReviewsView';
 import { ATTENDANCE_REFERENCE_TODAY } from '../data/attendanceData';
 import { EMPLOYEE_DEPARTMENTS } from '../data/employeeManagementData';
+import { updateTask } from '../services/taskService';
+import { downloadReviewReport, fetchDailyReportReviews, saveDailyReportReview } from '../services/reviewReportService';
 import {
   applyTaskReviewDecision,
   buildDailyWorkReports,
@@ -53,6 +55,7 @@ export default function ReviewsReportsPage({
   attendanceRecords,
   currentUser,
   onTasksChange,
+  apiToken = '',
 }) {
   const actorRoleLabel =
     currentUser?.roleTitle || (role === 'admin' ? 'Admin' : 'Super Admin');
@@ -73,8 +76,20 @@ export default function ReviewsReportsPage({
   const [selectedReportId, setSelectedReportId] = useState(null);
   const [selectedFeedbackId, setSelectedFeedbackId] = useState(null);
   const [leadNotesMap, setLeadNotesMap] = useState({});
+  const [reviewApiError, setReviewApiError] = useState('');
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [notice, setNotice] = useState(null);
+
+  useEffect(() => {
+    if (!apiToken) return undefined;
+    let cancelled = false;
+    fetchDailyReportReviews(apiToken).then((reviews) => {
+      if (!cancelled) setLeadNotesMap(Object.fromEntries(reviews.map((review) => [review.reportId, review.note])));
+    }).catch((error) => {
+      if (!cancelled) setReviewApiError(error.message || 'Failed to load daily report reviews.');
+    });
+    return () => { cancelled = true; };
+  }, [apiToken]);
 
   const allTaskReviews = useMemo(
     () => buildTaskReviewRecords(tasks, employees),
@@ -224,7 +239,7 @@ export default function ReviewsReportsPage({
     setStatusFilter('all');
   };
 
-  const handleApplyReviewDecision = (task, decisionType, comment) => {
+  const handleApplyReviewDecision = async (task, decisionType, comment) => {
     const result = applyTaskReviewDecision({
       task,
       decisionType,
@@ -238,17 +253,41 @@ export default function ReviewsReportsPage({
       return;
     }
 
-    onTasksChange((prev) =>
-      prev.map((t) => (t.id === task.id ? result.updatedTask : t)),
-    );
+    try {
+      if (apiToken) await updateTask(apiToken, task.id, result.updatedTask);
+      onTasksChange((prev) => prev.map((t) => (t.id === task.id ? result.updatedTask : t)));
+      setReviewApiError('');
+    } catch (error) {
+      setReviewApiError(error.message || 'Failed to save task review.');
+      return;
+    }
 
     setNotice(`Updated ${task.id} (${task.title}) -> ${result.nextStatus}.`);
   };
 
-  const handleExportDemo = (spec) => {
-    setNotice(
-      `Demo Export Prepared (${spec.format.toUpperCase()}): ${spec.reportLabel} (${spec.startDate} to ${spec.endDate}). Backend ExcelJS / PDFKit endpoint required to download file.`,
-    );
+  const handleSaveDailyReportNote = async (reportId, noteText) => {
+    const report = allDailyReports.find((item) => item.id === reportId);
+    if (!report) return;
+    try {
+      if (apiToken) {
+        await saveDailyReportReview(apiToken, reportId, {
+          employeeId: report.employeeId,
+          reportDate: report.reportDate,
+          reviewerName: currentUser?.name || 'Aarav Mehta',
+          note: noteText,
+        });
+      }
+      setLeadNotesMap((prev) => ({ ...prev, [reportId]: noteText }));
+      setReviewApiError('');
+    } catch (error) {
+      setReviewApiError(error.message || 'Failed to save daily report review.');
+    }
+  };
+
+  const handleExport = async (spec) => {
+    if (!apiToken) throw new Error('Sign in again to download this report.');
+    await downloadReviewReport(apiToken, spec);
+    setNotice(`Downloaded ${spec.reportLabel} (${spec.startDate} to ${spec.endDate}).`);
   };
 
   const statusDropdownOptions =
@@ -298,6 +337,12 @@ export default function ReviewsReportsPage({
           >
             <IconClose className="w-[15px] h-[15px]" />
           </button>
+        </div>
+      )}
+
+      {reviewApiError && (
+        <div role="alert" className="rounded-[14px] border border-[#E6B8B8] bg-[#FBE4E4] px-4 py-3 text-[12px] text-[#8E2A2A]">
+          Review &amp; Report API error: {reviewApiError}
         </div>
       )}
 
@@ -565,9 +610,7 @@ export default function ReviewsReportsPage({
       <DailyReportDetailsDrawer
         report={selectedReport}
         savedLeadNote={selectedReport ? leadNotesMap[selectedReport.id] : ''}
-        onSaveLeadNote={(reportId, noteText) =>
-          setLeadNotesMap((prev) => ({ ...prev, [reportId]: noteText }))
-        }
+        onSaveLeadNote={handleSaveDailyReportNote}
         onClose={() => setSelectedReportId(null)}
       />
 
@@ -589,7 +632,7 @@ export default function ReviewsReportsPage({
         employees={employees}
         teams={teams}
         onClose={() => setIsExportOpen(false)}
-        onExportDemo={handleExportDemo}
+        onExport={handleExport}
       />
     </div>
   );
