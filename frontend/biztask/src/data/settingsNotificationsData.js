@@ -55,10 +55,10 @@ export const TIME_FORMAT_OPTIONS = [
   { id: '24h', label: '24-hour (15:00)' },
 ];
 export const TIMEZONE_OPTIONS = [
-  'Asia/Kolkata (IST · UTC+05:30)',
-  'UTC (Coordinated Universal Time)',
-  'Europe/London (GMT)',
-  'America/New_York (EST)',
+  { id: 'Asia/Kolkata', label: 'Asia/Kolkata (IST · UTC+05:30)' },
+  { id: 'UTC', label: 'UTC (Coordinated Universal Time)' },
+  { id: 'Europe/London', label: 'Europe/London (GMT)' },
+  { id: 'America/New_York', label: 'America/New_York (EST)' },
 ];
 
 /**

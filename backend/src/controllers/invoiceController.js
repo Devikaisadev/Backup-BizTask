@@ -1,11 +1,10 @@
 import crypto from 'node:crypto';
-import pg from 'pg';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import 'dotenv/config';
-
-const { Pool } = pg;
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+import { recordActivity } from '../services/activityLogService.js';
+import { notifyUsersByEmail } from '../services/notificationService.js';
+import pool from '../config/postgres.js';
 let initialized;
 const initializeInvoiceTables = () => (initialized ||= pool.query(`
   CREATE TABLE IF NOT EXISTS client_management_records (
@@ -236,6 +235,12 @@ export const createInvoice = async (req, res) => {
     const id = await saveInvoice(client, { ...payload, invoiceNumber, status, timeline: [{ timestamp: new Date().toISOString(), text: status === 'Draft' ? `Draft ${invoiceNumber} created.` : `Invoice ${invoiceNumber} issued.` }], userId: req.user.id });
     await client.query('COMMIT');
     const invoice = await loadInvoice(id, req.user);
+    notifyUsersByEmail([invoice.billingEmail], { type: 'invoice_created', title: 'Invoice created', body: `Invoice ${invoice.invoiceNumber} for ${invoice.totalAmount} ${invoice.currency} is ${invoice.status.toLowerCase()}.`, module: 'Invoices', entityId: id, targetRoute: 'invoices-finance', dedupeKey: `invoice:${id}:created` }, req.user?.id);
+    recordActivity(req, {
+      module: 'Invoices', action: 'invoice_created', entityId: id,
+      description: `Created ${invoice.status.toLowerCase()} invoice ${invoice.invoiceNumber}.`,
+      newValue: { invoiceNumber: invoice.invoiceNumber, clientId: invoice.clientId, projectId: invoice.projectId, totalAmount: invoice.totalAmount, status: invoice.status },
+    });
     return res.status(201).json({ success: true, invoice });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
@@ -256,6 +261,13 @@ export const updateInvoice = async (req, res) => {
     const result = await pool.query(`UPDATE invoice_records SET client_id=$1,client_record_id=CASE WHEN EXISTS (SELECT 1 FROM client_management_records WHERE id=$1 AND record_type='client' AND deleted=FALSE) THEN $1 ELSE NULL END,client_name=$2,project_id=$3,project_name=$4,currency=$5,issue_date=$6,due_date=$7,billing_name=$8,billing_email=$9,billing_address=$10,line_items=$11::jsonb,discount_type=$12,discount_value=$13,tax_label=$14,tax_rate=$15,subtotal=$16,discount_amount=$17,tax_amount=$18,total_amount=$19,payment_terms=$20,notes=$21,updated_by=$22,updated_at=NOW(),timeline=timeline || $23::jsonb WHERE id=$24 AND status='Draft' RETURNING id`,
       [payload.clientId,payload.clientName,payload.projectId || null,payload.projectName,payload.currency,payload.issueDate,payload.dueDate,payload.billingName,payload.billingEmail,payload.billingAddress,JSON.stringify(payload.lineItems),payload.discountType,payload.discountValue,payload.taxLabel,payload.taxRate,payload.subtotal,payload.discountAmount,payload.taxAmount,payload.totalAmount,payload.paymentTerms,payload.notes,req.user.id,JSON.stringify([{ timestamp: new Date().toISOString(), text: `Draft updated by ${req.user.id}.` }]),req.params.id]);
     if (!result.rowCount) return res.status(409).json({ success: false, message: 'Invoice can no longer be edited.' });
+    notifyUsersByEmail([payload.billingEmail], { type: 'invoice_updated', title: 'Invoice updated', body: `Draft invoice ${existing.invoiceNumber} was updated.`, module: 'Invoices', entityId: existing.id, targetRoute: 'invoices-finance', dedupeKey: `invoice:${existing.id}:updated:${Date.now()}` }, req.user?.id);
+    recordActivity(req, {
+      module: 'Invoices', action: 'invoice_updated', entityId: existing.id,
+      description: `Updated draft invoice ${existing.invoiceNumber}.`,
+      oldValue: { clientId: existing.clientId, projectId: existing.projectId, totalAmount: existing.totalAmount, dueDate: existing.dueDate },
+      newValue: { clientId: payload.clientId, projectId: payload.projectId, totalAmount: payload.totalAmount, dueDate: payload.dueDate },
+    });
     return res.json({ success: true, invoice: await loadInvoice(req.params.id, req.user) });
   } catch (error) {
     if (error.message && !error.code) return res.status(400).json({ success: false, message: error.message });
@@ -287,6 +299,12 @@ export const updateInvoiceStatus = async (req, res) => {
       const text = status === 'Cancelled' ? `Cancelled by ${req.user.id}: ${String(req.body.reason || '').trim()}` : `Issued as ${invoiceNumber} by ${req.user.id}.`;
       await client.query('UPDATE invoice_records SET invoice_number=$1,status=$2,updated_by=$3,updated_at=NOW(),timeline=timeline || $4::jsonb WHERE id=$5', [invoiceNumber,status,req.user.id,JSON.stringify([{ timestamp: new Date().toISOString(), text }]),req.params.id]);
       await client.query('COMMIT');
+      notifyUsersByEmail([row.billing_email], { type: status === 'Issued' ? 'invoice_issued' : 'invoice_cancelled', title: status === 'Issued' ? 'Invoice issued' : 'Invoice cancelled', body: `Invoice ${invoiceNumber} is now ${status.toLowerCase()}.`, module: 'Invoices', entityId: req.params.id, targetRoute: 'invoices-finance', dedupeKey: `invoice:${req.params.id}:${status.toLowerCase()}` }, req.user?.id);
+      recordActivity(req, {
+        module: 'Invoices', action: `invoice_${status.toLowerCase()}`, entityId: req.params.id,
+        description: `${status} invoice ${invoiceNumber}.`,
+        oldValue: { invoiceNumber: row.invoice_number, status: row.status }, newValue: { invoiceNumber, status },
+      });
       return res.json({ success: true, invoice: await loadInvoice(req.params.id, req.user) });
     } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; } finally { client.release(); }
   } catch (error) {
@@ -299,7 +317,13 @@ export const deleteInvoice = async (req, res) => {
   if (!requireWriter(req, res)) return;
   try {
     await initializeInvoiceTables();
+    const previous = await loadInvoice(req.params.id, req.user);
     const result = await pool.query('UPDATE invoice_records SET deleted_at=NOW(),updated_by=$1,updated_at=NOW() WHERE id=$2 AND deleted_at IS NULL RETURNING id', [req.user.id,req.params.id]);
+    if (result.rowCount) recordActivity(req, {
+      module: 'Invoices', action: 'invoice_deleted', entityId: result.rows[0].id,
+      description: `Deleted invoice ${previous?.invoiceNumber || result.rows[0].id}.`,
+      oldValue: previous ? { invoiceNumber: previous.invoiceNumber, totalAmount: previous.totalAmount, status: previous.status } : null,
+    });
     return result.rowCount ? res.json({ success: true }) : res.status(404).json({ success: false, message: 'Invoice not found.' });
   } catch (error) {
     console.error('Delete invoice error:', error);
@@ -324,11 +348,17 @@ export const recordInvoicePayment = async (req, res) => {
     const paidResult = await client.query('SELECT COALESCE(SUM(amount),0) amount_paid FROM invoice_payments WHERE invoice_id=$1 AND deleted_at IS NULL', [req.params.id]);
     const amountPaid = Number(paidResult.rows[0].amount_paid);
     if (roundMoney(amount) > roundMoney(Number(row.total_amount) - amountPaid)) { await client.query('ROLLBACK'); return res.status(400).json({ success: false, message: 'Payment exceeds the outstanding invoice balance.' }); }
-    await client.query('INSERT INTO invoice_payments (invoice_id,amount,payment_date,method,reference,notes,recorded_by) VALUES ($1,$2,$3,$4,$5,$6,$7)', [req.params.id,roundMoney(amount),paymentDate,method,String(req.body.reference || ''),String(req.body.notes || ''),req.user.id]);
+    const paymentResult = await client.query('INSERT INTO invoice_payments (invoice_id,amount,payment_date,method,reference,notes,recorded_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id', [req.params.id,roundMoney(amount),paymentDate,method,String(req.body.reference || ''),String(req.body.notes || ''),req.user.id]);
     const newPaid = roundMoney(amountPaid + amount);
     const nextStatus = newPaid >= Number(row.total_amount) ? 'Paid' : (row.due_date < new Date().toISOString().slice(0,10) ? 'Overdue' : 'Partially Paid');
     await client.query('UPDATE invoice_records SET status=$1,updated_by=$2,updated_at=NOW(),timeline=timeline || $3::jsonb WHERE id=$4', [nextStatus,req.user.id,JSON.stringify([{ timestamp: new Date().toISOString(), text: `Recorded payment of ${roundMoney(amount)} ${row.currency} (${nextStatus}).` }]),req.params.id]);
     await client.query('COMMIT');
+    notifyUsersByEmail([row.billing_email], { type: 'payment_recorded', title: 'Payment recorded', body: `A payment of ${roundMoney(amount)} ${row.currency} was recorded for invoice ${row.invoice_number}.`, module: 'Payments', entityId: paymentResult.rows[0].id, targetRoute: 'invoices-finance', dedupeKey: `payment:${paymentResult.rows[0].id}` }, req.user?.id);
+    recordActivity(req, {
+      module: 'Payments', action: 'payment_recorded', entityId: paymentResult.rows[0].id,
+      description: `Recorded payment for invoice ${row.invoice_number}.`,
+      newValue: { invoiceId: req.params.id, amount: roundMoney(amount), date: paymentDate, method, status: nextStatus },
+    });
     return res.status(201).json({ success: true, invoice: await loadInvoice(req.params.id, req.user) });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
@@ -377,13 +407,19 @@ export const updateInvoicePayment = async (req, res) => {
     await client.query('BEGIN');
     const invoice = await client.query('SELECT total_amount FROM invoice_records WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [req.params.id]);
     if (!invoice.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ success: false, message: 'Invoice not found.' }); }
-    const payment = await client.query('SELECT id FROM invoice_payments WHERE invoice_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE', [req.params.id,req.params.paymentId]);
+    const payment = await client.query('SELECT id, amount, payment_date, method FROM invoice_payments WHERE invoice_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE', [req.params.id,req.params.paymentId]);
     if (!payment.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ success: false, message: 'Payment not found.' }); }
     const otherPayments = await client.query('SELECT COALESCE(SUM(amount),0) amount FROM invoice_payments WHERE invoice_id=$1 AND id<>$2 AND deleted_at IS NULL', [req.params.id,req.params.paymentId]);
     if (roundMoney(amount) > roundMoney(Number(invoice.rows[0].total_amount) - Number(otherPayments.rows[0].amount))) { await client.query('ROLLBACK'); return res.status(400).json({ success: false, message: 'Payment exceeds the invoice balance after other payments.' }); }
     await client.query('UPDATE invoice_payments SET amount=$1,payment_date=$2,method=$3,reference=$4,notes=$5 WHERE id=$6 AND invoice_id=$7', [roundMoney(amount),paymentDate,method,String(req.body.reference || ''),String(req.body.notes || ''),req.params.paymentId,req.params.id]);
     await recomputePaymentStatus(client, req.params.id, req.user.id);
     await client.query('COMMIT');
+    recordActivity(req, {
+      module: 'Payments', action: 'payment_updated', entityId: req.params.paymentId,
+      description: `Updated payment for invoice ${req.params.id}.`,
+      oldValue: { invoiceId: req.params.id, amount: Number(payment.rows[0].amount), date: String(payment.rows[0].payment_date).slice(0, 10), method: payment.rows[0].method },
+      newValue: { invoiceId: req.params.id, amount: roundMoney(amount), date: paymentDate, method },
+    });
     return res.json({ success: true, invoice: await loadInvoice(req.params.id, req.user) });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
@@ -400,10 +436,16 @@ export const deleteInvoicePayment = async (req, res) => {
     await client.query('BEGIN');
     const invoice = await client.query('SELECT id FROM invoice_records WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [req.params.id]);
     if (!invoice.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ success: false, message: 'Invoice not found.' }); }
+    const previous = await client.query('SELECT id, amount, payment_date, method FROM invoice_payments WHERE id=$1 AND invoice_id=$2 AND deleted_at IS NULL', [req.params.paymentId,req.params.id]);
     const result = await client.query('UPDATE invoice_payments SET deleted_at=NOW() WHERE id=$1 AND invoice_id=$2 AND deleted_at IS NULL RETURNING id', [req.params.paymentId,req.params.id]);
     if (!result.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ success: false, message: 'Payment not found.' }); }
     await recomputePaymentStatus(client, req.params.id, req.user.id);
     await client.query('COMMIT');
+    recordActivity(req, {
+      module: 'Payments', action: 'payment_deleted', entityId: result.rows[0].id,
+      description: `Deleted payment for invoice ${req.params.id}.`,
+      oldValue: previous.rows[0] ? { invoiceId: req.params.id, amount: Number(previous.rows[0].amount), date: String(previous.rows[0].payment_date).slice(0, 10), method: previous.rows[0].method } : null,
+    });
     return res.json({ success: true, invoice: await loadInvoice(req.params.id, req.user) });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});

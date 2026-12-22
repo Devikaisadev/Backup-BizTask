@@ -16,8 +16,11 @@ export default function DashboardLayout({
   searchQuery,
   onSearchChange,
   notifications,
+  unreadNotificationCount,
+  notificationsLoading = false,
   onMarkAllRead,
   onSelectNotification,
+  onDeleteNotification,
   onViewAllNotifications,
   onOpenProfile,
   onLogout,
@@ -58,8 +61,11 @@ export default function DashboardLayout({
           onOpenMobileMenu={() => setIsMobileDrawerOpen(true)}
           user={user}
           notifications={notifications}
+          unreadNotificationCount={unreadNotificationCount}
+          notificationsLoading={notificationsLoading}
           onMarkAllRead={onMarkAllRead}
           onSelectNotification={onSelectNotification}
+          onDeleteNotification={onDeleteNotification}
           onViewAllNotifications={onViewAllNotifications}
           onOpenProfile={onOpenProfile}
           onOpenSettings={handleOpenSettings}

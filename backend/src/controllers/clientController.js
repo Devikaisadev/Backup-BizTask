@@ -1,8 +1,7 @@
-import pg from 'pg';
 import 'dotenv/config';
-
-const { Pool } = pg;
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+import { recordActivity } from '../services/activityLogService.js';
+import { notifyAdmins } from '../services/notificationService.js';
+import pool from '../config/postgres.js';
 let initialized;
 const init = () => (initialized ||= pool.query(`
   CREATE TABLE IF NOT EXISTS client_management_records (
@@ -41,12 +40,27 @@ export const saveClientRecord = async (req, res) => {
   }
   try {
     await init();
+    const previous = await pool.query('SELECT record_type, payload, deleted FROM client_management_records WHERE id=$1', [id]);
     const result = await pool.query(`
       INSERT INTO client_management_records (id, record_type, payload, deleted)
       VALUES ($1, $2, $3::jsonb, FALSE)
       ON CONFLICT (id) DO UPDATE SET record_type = EXCLUDED.record_type, payload = EXCLUDED.payload, deleted = FALSE, updated_at = NOW()
       RETURNING id, record_type, payload
     `, [id, type, JSON.stringify(payload)]);
+    recordActivity(req, {
+      module: type === 'client' ? 'Clients' : 'Clients',
+      action: previous.rowCount && !previous.rows[0].deleted ? 'client_record_updated' : 'client_record_created',
+      entityId: id,
+      description: `${previous.rowCount && !previous.rows[0].deleted ? 'Updated' : 'Created'} ${type} record ${id}.`,
+      oldValue: previous.rowCount && !previous.rows[0].deleted ? previous.rows[0].payload : null,
+      newValue: result.rows[0].payload,
+    });
+    if (type === 'onboarding' && (!previous.rowCount || previous.rows[0].deleted)) notifyAdmins({
+      type: 'client_onboarding', title: 'Client onboarding submitted',
+      body: `${payload.companyName || 'A client'} onboarding request is awaiting review.`,
+      module: 'Clients', entityId: id, targetRoute: 'clients', targetOptions: { initialTab: 'onboarding' },
+      dedupeKey: `onboarding:${id}:created`,
+    }, req.user?.id);
     return res.json({ success: true, record: { id, type: result.rows[0].record_type, payload: result.rows[0].payload } });
   } catch (error) {
     console.error('Save client record error:', error);
@@ -59,11 +73,16 @@ export const deleteClientRecord = async (req, res) => {
   if (!id) return res.status(400).json({ success: false, message: 'Record id is required.' });
   try {
     await init();
+    const previous = await pool.query('SELECT payload FROM client_management_records WHERE id=$1 AND deleted=FALSE', [id]);
     await pool.query(`
       INSERT INTO client_management_records (id, record_type, payload, deleted)
       VALUES ($1, 'client', jsonb_build_object('id', $1::text), TRUE)
       ON CONFLICT (id) DO UPDATE SET deleted = TRUE, updated_at = NOW()
     `, [id]);
+    recordActivity(req, {
+      module: 'Clients', action: 'client_record_deleted', entityId: id,
+      description: `Deleted client record ${id}.`, oldValue: previous.rows[0]?.payload || null,
+    });
     return res.json({ success: true, message: 'Client deleted.' });
   } catch (error) {
     console.error('Delete client error:', error);

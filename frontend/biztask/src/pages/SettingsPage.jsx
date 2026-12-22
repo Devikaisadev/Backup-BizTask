@@ -34,6 +34,10 @@ export default function SettingsPage({
   onCreateUserAccount,
   onUserAccountAction,
   onLogout,
+  apiLoading = false,
+  apiError = '',
+  onDeleteNotification,
+  unreadNotificationCount,
 }) {
   const isPrivilegedAdmin = role === 'super_admin' || role === 'admin';
   const visibleSections = SETTINGS_SECTIONS.filter((sec) => {
@@ -51,7 +55,7 @@ export default function SettingsPage({
   const [activeSection, setActiveSection] = useState(safeInitialSection);
 
   const canEditOrganization = role === 'super_admin' || role === 'admin';
-  const unreadCount = notifications.filter((n) => n.unread).length;
+  const unreadCount = Number.isFinite(unreadNotificationCount) ? unreadNotificationCount : notifications.filter((n) => n.unread).length;
 
   return (
     <div className="flex flex-col gap-[16px] min-w-0">
@@ -66,6 +70,7 @@ export default function SettingsPage({
             : 'Manage your personal profile, password security, notification rules, and regional preferences.'}
         </p>
       </section>
+      {apiError && <p role="alert" className="rounded-[12px] border border-[#E9C1C1] bg-[#FBE4E4]/65 px-3.5 py-2.5 text-[12px] text-[#8E2A2A]">{apiError}</p>}
 
       {/* Mobile Compact Section Switcher */}
       <nav
@@ -135,7 +140,7 @@ export default function SettingsPage({
 
         <div className="md:col-span-8 lg:col-span-9 min-w-0">
           {activeSection === 'profile' && (
-            <ProfileSettingsPanel user={user} onSaveProfile={onSaveProfile} />
+            <ProfileSettingsPanel user={user} onSaveProfile={onSaveProfile} apiLoading={apiLoading} />
           )}
 
           {activeSection === 'user-access' && (
@@ -172,6 +177,9 @@ export default function SettingsPage({
               onTogglePreferenceChannel={onToggleNotificationPreference}
               onMarkAllRead={onMarkAllRead}
               onSelectNotification={onSelectNotification}
+              onDeleteNotification={onDeleteNotification}
+              apiLoading={apiLoading}
+              apiError={apiError}
             />
           )}
 
@@ -179,6 +187,7 @@ export default function SettingsPage({
             <PreferencesSettingsPanel
               preferences={generalPreferences}
               onSavePreferences={onSaveGeneralPreferences}
+              apiLoading={apiLoading}
             />
           )}
         </div>

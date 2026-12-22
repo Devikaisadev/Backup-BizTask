@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { buildInitials } from '../../data/employeeManagementData';
 import { validateProfileSettingsForm } from '../../data/settingsNotificationsData';
 import EmployeeAvatar from '../employees/EmployeeAvatar';
@@ -8,7 +8,7 @@ import { IconLock, IconUpload } from '../icons/NavIcons';
  * My Profile settings section with photo upload preview, validated editable fields,
  * strictly read-only role display, and Save Changes / Cancel actions.
  */
-export default function ProfileSettingsPanel({ user, onSaveProfile }) {
+export default function ProfileSettingsPanel({ user, onSaveProfile, apiLoading = false }) {
   const [form, setForm] = useState({
     name: user.name || '',
     email: user.email || '',
@@ -17,6 +17,7 @@ export default function ProfileSettingsPanel({ user, onSaveProfile }) {
   });
   const [errors, setErrors] = useState({});
   const [feedback, setFeedback] = useState(null);
+  useEffect(() => setForm({ name: user.name || '', email: user.email || '', phone: user.phone || '', avatarUrl: user.avatarUrl || null }), [user.name, user.email, user.phone, user.avatarUrl]);
 
   const handlePhotoUpload = (e) => {
     const file = e.target.files?.[0];
@@ -43,7 +44,7 @@ export default function ProfileSettingsPanel({ user, onSaveProfile }) {
     setFeedback({ type: 'info', message: 'Reverted unsaved profile changes.' });
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const validationErrors = validateProfileSettingsForm(form);
     if (Object.keys(validationErrors).length > 0) {
@@ -53,17 +54,17 @@ export default function ProfileSettingsPanel({ user, onSaveProfile }) {
     }
 
     const trimmedName = form.name.trim();
-    onSaveProfile({
+    try { await onSaveProfile({
       name: trimmedName,
       initials: buildInitials(trimmedName),
       email: form.email.trim(),
       phone: form.phone.trim(),
       avatarUrl: form.avatarUrl,
-    });
+    }); } catch (error) { setFeedback({ type: 'error', message: error.message || 'Could not save profile.' }); return; }
     setErrors({});
     setFeedback({
       type: 'success',
-      message: 'Profile details updated in frontend session (backend API sync ready).',
+      message: 'Profile details saved.',
     });
   };
 
@@ -247,9 +248,10 @@ export default function ProfileSettingsPanel({ user, onSaveProfile }) {
         </button>
         <button
           type="submit"
+          disabled={apiLoading}
           className="h-[36px] rounded-[24px] bg-[#292929] px-5 text-[12px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
         >
-          Save Changes
+          {apiLoading ? 'Saving…' : 'Save Changes'}
         </button>
       </div>
     </form>

@@ -1,13 +1,13 @@
 
-const API_BASE_URL = 'http://localhost:5000/api';
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api';
 
-export async function loginUser({ email, password, role }) {
+export async function loginUser({ email, password }) {
   const response = await fetch(`${API_BASE_URL}/auth/login`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ email, password, role }),
+    body: JSON.stringify({ email, password }),
   });
 
   const data = await response.json();
@@ -22,6 +22,19 @@ export async function loginUser({ email, password, role }) {
     role: data.user.role,
     mustChangePassword: data.user.mustChangePassword,
   };
+}
+
+export async function fetchCurrentUser(token) {
+  const response = await fetch(`${API_BASE_URL}/auth/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.message || 'Session verification failed.');
+    error.status = response.status;
+    throw error;
+  }
+  return data.user;
 }
 export async function changeUserPassword({
   currentPassword,

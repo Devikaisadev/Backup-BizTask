@@ -1,8 +1,5 @@
-import pg from 'pg';
 import 'dotenv/config';
-
-const { Pool } = pg;
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+import pool from '../config/postgres.js';
 const BUSINESS_ROLES = new Set(['super_admin', 'admin', 'team_lead']);
 const TASK_STATUS_LABELS = {
   pending: 'Pending', in_progress: 'In Progress', submitted: 'Submitted',

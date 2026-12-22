@@ -1,6 +1,8 @@
 import crypto from 'crypto';
-import pg from 'pg';
 import 'dotenv/config';
+import { recordActivity } from '../services/activityLogService.js';
+import { notifyMeetingRecipients } from '../services/notificationService.js';
+import pool from '../config/postgres.js';
 import {
   acquireMeetingLock,
   getMeetingCache,
@@ -11,8 +13,6 @@ import {
   setMeetingCache,
 } from '../services/meetingRedisService.js';
 
-const { Pool } = pg;
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 let initialized;
 const initializeMeetingTables = () => (initialized ||= pool.query(`
   CREATE TABLE IF NOT EXISTS meetings (
@@ -195,6 +195,15 @@ export const createMeeting = async (req, res) => {
   try {
     await initializeMeetingTables();
     const saved = await writeMeeting(meeting, '', true);
+    recordActivity(req, {
+      module: 'Meetings', action: 'meeting_created', entityId: saved.id,
+      description: `Created meeting ${saved.title}.`, newValue: { title: saved.title, date: saved.date, status: saved.status, type: saved.type, teamId: saved.teamId, clientId: saved.clientId, projectId: saved.projectId },
+    });
+    notifyMeetingRecipients(saved, {
+      type: 'meeting_scheduled', title: 'Meeting scheduled', body: `${saved.title} is scheduled for ${saved.date} at ${saved.startTime}.`,
+      module: 'Meetings', entityId: saved.id, targetRoute: 'meetings', excludeUserId: req.user?.id,
+      dedupeKey: `meeting:${saved.id}:created`,
+    });
     return res.status(201).json({ success: true, meeting: saved });
   } catch (error) {
     console.error('Create meeting error:', error);
@@ -208,7 +217,19 @@ export const updateMeeting = async (req, res) => {
   if (!validMeeting(meeting)) return res.status(400).json({ success: false, message: 'Meeting details are invalid.' });
   try {
     await initializeMeetingTables();
+    const previousResult = await pool.query('SELECT * FROM meetings WHERE id=$1', [meeting.id]);
     const saved = await writeMeeting(meeting, meeting.id);
+    recordActivity(req, {
+      module: 'Meetings', action: previousResult.rowCount ? 'meeting_updated' : 'meeting_created', entityId: saved.id,
+      description: `${previousResult.rowCount ? 'Updated' : 'Created'} meeting ${saved.title}.`,
+      oldValue: previousResult.rowCount ? { title: previousResult.rows[0].title, date: previousResult.rows[0].meeting_date, status: previousResult.rows[0].status } : null,
+      newValue: { title: saved.title, date: saved.date, status: saved.status, type: saved.type, teamId: saved.teamId, clientId: saved.clientId, projectId: saved.projectId },
+    });
+    notifyMeetingRecipients(saved, {
+      type: 'meeting_updated', title: 'Meeting updated', body: `${saved.title} details were updated for ${saved.date}.`,
+      module: 'Meetings', entityId: saved.id, targetRoute: 'meetings', excludeUserId: req.user?.id,
+      dedupeKey: `meeting:${saved.id}:updated:${saved.updatedAt || Date.now()}`,
+    });
     return res.json({ success: true, meeting: saved });
   } catch (error) {
     console.error('Update meeting error:', error);
@@ -219,10 +240,20 @@ export const updateMeeting = async (req, res) => {
 export const deleteMeeting = async (req, res) => {
   try {
     await initializeMeetingTables();
+    const previous = await pool.query('SELECT title, meeting_date, status FROM meetings WHERE id=$1', [req.params.id]);
     const result = await pool.query('DELETE FROM meetings WHERE id=$1 RETURNING id', [req.params.id]);
     if (!result.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
     await removeMeetingReminder(req.params.id);
     await invalidateMeetingCache();
+    recordActivity(req, {
+      module: 'Meetings', action: 'meeting_deleted', entityId: result.rows[0].id,
+      description: `Deleted meeting ${previous.rows[0]?.title || result.rows[0].id}.`, oldValue: previous.rows[0] || null,
+    });
+    if (previous.rows[0]) notifyMeetingRecipients({ ...previous.rows[0], participantIds: [], organizerId: previous.rows[0].organizer_id, organizerName: previous.rows[0].organizer_name }, {
+      type: 'meeting_cancelled', title: 'Meeting cancelled', body: `${previous.rows[0].title} was cancelled.`,
+      module: 'Meetings', entityId: req.params.id, targetRoute: 'meetings', excludeUserId: req.user?.id,
+      dedupeKey: `meeting:${req.params.id}:deleted`,
+    });
     return res.json({ success: true, message: 'Meeting deleted.' });
   } catch (error) {
     console.error('Delete meeting error:', error);
@@ -239,6 +270,18 @@ export const updateMeetingStatus = async (req, res) => {
     if (!existing.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
     const next = { ...mapMeeting(existing.rows[0]), status };
     const meeting = await writeMeeting(next, next.id);
+    recordActivity(req, {
+      module: 'Meetings', action: 'meeting_status_changed', entityId: meeting.id,
+      description: `Changed meeting status from ${existing.rows[0].status} to ${status}.`,
+      oldValue: { status: existing.rows[0].status }, newValue: { status },
+    });
+    notifyMeetingRecipients(meeting, {
+      type: status === 'Cancelled' ? 'meeting_cancelled' : 'meeting_status',
+      title: status === 'Cancelled' ? 'Meeting cancelled' : 'Meeting status updated',
+      body: `${meeting.title} is now ${status}.`, module: 'Meetings', entityId: meeting.id,
+      targetRoute: 'meetings', excludeUserId: req.user?.id,
+      dedupeKey: `meeting:${meeting.id}:status:${status}:${Date.now()}`,
+    });
     return res.json({ success: true, meeting });
   } catch (error) {
     console.error('Update meeting status error:', error);
@@ -260,6 +303,16 @@ export const updateMeetingParticipants = async (req, res) => {
       : meeting.participantIds.filter((id) => !participantIds.includes(id));
     if (!meeting.participantIds.length) return res.status(400).json({ success: false, message: 'A meeting must have at least one participant.' });
     const saved = await writeMeeting(meeting, meeting.id);
+    recordActivity(req, {
+      module: 'Meetings', action: 'meeting_participants_changed', entityId: saved.id,
+      description: `Updated participants for meeting ${saved.title}.`,
+      oldValue: { participantIds: result.rows[0].participant_ids }, newValue: { participantIds: saved.participantIds },
+    });
+    notifyMeetingRecipients(saved, {
+      type: 'meeting_updated', title: 'Meeting participants updated', body: `Participants for ${saved.title} were updated.`,
+      module: 'Meetings', entityId: saved.id, targetRoute: 'meetings', excludeUserId: req.user?.id,
+      dedupeKey: `meeting:${saved.id}:participants:${Date.now()}`,
+    });
     return res.json({ success: true, meeting: saved });
   } catch (error) {
     console.error('Update meeting participants error:', error);

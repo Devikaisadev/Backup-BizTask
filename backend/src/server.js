@@ -15,6 +15,9 @@ import contentRoutes from './routes/contentRoutes.js';
 import reviewReportRoutes from './routes/reviewReportRoutes.js';
 import invoiceRoutes from './routes/invoiceRoutes.js';
 import growthAnalyticsRoutes from './routes/growthAnalyticsRoutes.js';
+import activityLogRoutes from './routes/activityLogRoutes.js';
+import settingsRoutes from './routes/settingsRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
 
 const app = express();
 
@@ -37,6 +40,9 @@ app.use('/api/content', contentRoutes);
 app.use('/api/reviews', reviewReportRoutes);
 app.use('/api/invoices', invoiceRoutes);
 app.use('/api/growth-analytics', growthAnalyticsRoutes);
+app.use('/api/activity-logs', activityLogRoutes);
+app.use('/api/settings', settingsRoutes);
+app.use('/api/notifications', notificationRoutes);
 
 const PORT = process.env.PORT || 5000;
 
