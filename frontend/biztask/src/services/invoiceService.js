@@ -1,4 +1,4 @@
-const API_BASE_URL = 'http://localhost:5000/api';
+import { API_BASE_URL } from '../config/api';
 
 const request = async (token, path, options = {}) => {
   const response = await fetch(`${API_BASE_URL}/invoices${path}`, {
