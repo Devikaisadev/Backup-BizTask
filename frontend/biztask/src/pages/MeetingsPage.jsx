@@ -27,6 +27,7 @@ import {
 } from '../data/meetingsData';
 import { CLIENT_PROJECTS_MOCK } from '../data/clientManagementData';
 import { resolveTeamLeadScope } from '../data/teamManagementData';
+import { createMeeting as createMeetingRequest, updateMeeting as updateMeetingRequest } from '../services/meetingService';
 
 function formatTimestampNow() {
   return new Intl.DateTimeFormat('en-US', {
@@ -51,10 +52,12 @@ export default function MeetingsPage({
   clients,
   tasks = [],
   currentUser,
-  onMeetingsChange,
+  onMeetingsChange: updateMeetingsState,
   onLogActivity,
   openMeetingIdSignal = null,
   onConsumeMeetingIdSignal,
+  authToken = '',
+  meetingsLoadError = '',
 }) {
   const isTeamLead = role === 'team_lead';
   const isEmployee = role === 'employee';
@@ -158,6 +161,28 @@ export default function MeetingsPage({
   );
   const [cancellingMeeting, setCancellingMeeting] = useState(null);
   const [feedback, setFeedback] = useState(null);
+
+  const onMeetingsChange = (updater) => {
+    const next = typeof updater === 'function' ? updater(meetings) : updater;
+    updateMeetingsState(next);
+    if (!authToken) return;
+    const previousById = new Map(meetings.map((meeting) => [meeting.id, meeting]));
+    next.forEach((meeting) => {
+      const previous = previousById.get(meeting.id);
+      if (previous === meeting) return;
+      const request = previous
+        ? updateMeetingRequest(authToken, meeting)
+        : createMeetingRequest(authToken, meeting);
+      request.then((savedMeeting) => {
+        updateMeetingsState((current) => current.map((item) => item.id === savedMeeting.id ? savedMeeting : item));
+      }).catch((error) => {
+        setFeedback({ type: 'error', message: error.message });
+        updateMeetingsState((current) => previous
+          ? current.map((item) => item.id === meeting.id && item === meeting ? previous : item)
+          : current.filter((item) => item !== meeting));
+      });
+    });
+  };
 
   const activeSelectedMeetingId = selectedMeetingId ?? openMeetingIdSignal;
 
@@ -564,10 +589,15 @@ export default function MeetingsPage({
       </section>
 
       {/* Feedback Banner */}
+      {meetingsLoadError && (
+        <div role="alert" className="rounded-[14px] border border-[#E6B8B8] bg-[#FBE4E4] px-4 py-3 text-[12px] text-[#8E2A2A]">
+          Meeting API error: {meetingsLoadError}
+        </div>
+      )}
       {feedback && (
         <div
-          role="status"
-          className="flex items-center justify-between gap-3 rounded-[14px] border border-[#C3DEC9] bg-[#D7E8DC]/55 px-4 py-2.5 text-[12px] text-[#1F4A2E]"
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+          className={`flex items-center justify-between gap-3 rounded-[14px] border px-4 py-2.5 text-[12px] ${feedback.type === 'error' ? 'border-[#E6B8B8] bg-[#FBE4E4] text-[#8E2A2A]' : 'border-[#C3DEC9] bg-[#D7E8DC]/55 text-[#1F4A2E]'}`}
         >
           <span>{feedback.message}</span>
           <button

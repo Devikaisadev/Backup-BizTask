@@ -11,6 +11,7 @@ import {
 } from '../components/icons/NavIcons';
 import InvoiceDetailsDrawer from '../components/invoices/InvoiceDetailsDrawer';
 import InvoicePreviewModal from '../components/invoices/InvoicePreviewModal';
+import { downloadInvoicePdf } from '../services/invoiceService';
 import {
   formatCurrencyAmount,
   formatFinanceDate,
@@ -25,6 +26,7 @@ import {
 export default function ClientInvoicesPage({
   user,
   invoices = [],
+  apiToken = '',
 }) {
   const clientId = user?.clientId || 'cli-1';
   const companyName = user?.companyName || 'Northstar Retail';
@@ -79,10 +81,14 @@ export default function ClientInvoicesPage({
     [clientInvoices, selectedInvoiceId],
   );
 
-  const handleDownloadPdf = (inv) => {
-    setNotice(
-      `Authorized PDF download prepared for ${inv.invoiceNumber}. Backend PDF generation endpoint required for file download.`,
-    );
+  const handleDownloadPdf = async (inv) => {
+    try {
+      if (!apiToken) throw new Error('Sign in to download invoices.');
+      await downloadInvoicePdf(apiToken, inv.id);
+      setNotice(`Downloaded ${inv.invoiceNumber}.`);
+    } catch (error) {
+      setNotice(error.message || 'Failed to download invoice PDF.');
+    }
   };
 
   return (
@@ -305,6 +311,7 @@ export default function ClientInvoicesPage({
 
       <InvoicePreviewModal
         invoice={previewInvoice}
+        apiToken={apiToken}
         onClose={() => setPreviewInvoice(null)}
       />
     </div>

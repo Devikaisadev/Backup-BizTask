@@ -5,6 +5,16 @@ import 'dotenv/config';
 import authRoutes from './routes/authRoutes.js';
 import employeeRoutes from './routes/employeeRoutes.js';
 import taskRoutes from './routes/taskRoutes.js';
+import clientRoutes from './routes/clientRoutes.js';
+import leadRoutes from './routes/leadRoutes.js';
+import meetingRoutes from './routes/meetingRoutes.js';
+import { connectRedis } from './config/redis.js';
+import { closeCassandra, connectCassandra, isCassandraConfigured } from './config/cassandra.js';
+import { startMeetingReminderWorker } from './services/meetingRedisService.js';
+import contentRoutes from './routes/contentRoutes.js';
+import reviewReportRoutes from './routes/reviewReportRoutes.js';
+import invoiceRoutes from './routes/invoiceRoutes.js';
+import growthAnalyticsRoutes from './routes/growthAnalyticsRoutes.js';
 
 const app = express();
 
@@ -20,9 +30,43 @@ app.get('/', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/employees', employeeRoutes);
 app.use('/api/tasks', taskRoutes);
+app.use('/api/clients', clientRoutes);
+app.use('/api/leads', leadRoutes);
+app.use('/api/meetings', meetingRoutes);
+app.use('/api/content', contentRoutes);
+app.use('/api/reviews', reviewReportRoutes);
+app.use('/api/invoices', invoiceRoutes);
+app.use('/api/growth-analytics', growthAnalyticsRoutes);
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`BizTask server running on port ${PORT}`);
 });
+
+connectRedis()
+  .then(() => startMeetingReminderWorker())
+  .catch((error) => console.error('Redis unavailable; meetings will use Neon without cache/reminders:', error.message));
+
+if (isCassandraConfigured()) {
+  connectCassandra()
+    .then(() => console.log('Cassandra connected successfully.'))
+    .catch((error) => console.error('Cassandra unavailable; the API will continue without Cassandra:', error.message));
+}
+
+const shutdown = async () => {
+  server.close();
+  try {
+    await closeCassandra();
+  } catch (error) {
+    console.error('Cassandra shutdown failed:', error.message);
+  }
+  try {
+    const redisClient = (await import('./config/redis.js')).default;
+    if (redisClient.isOpen) await redisClient.quit();
+  } catch (error) {
+    console.error('Redis shutdown failed:', error.message);
+  }
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

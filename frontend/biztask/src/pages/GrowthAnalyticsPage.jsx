@@ -1,13 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import AddMetricDrawer from '../components/growth/AddMetricDrawer';
 import BusinessGrowthView from '../components/growth/BusinessGrowthView';
 import ClientGrowthView from '../components/growth/ClientGrowthView';
 import { IconClose, IconPlus } from '../components/icons/NavIcons';
+import { CLIENT_PROJECTS_MOCK } from '../data/clientManagementData';
+import { INITIAL_TEAMS } from '../data/teamManagementData';
 import {
   getGrowthAnalyticsPermissions,
   GROWTH_DATE_RANGES,
   GROWTH_REFERENCE_TODAY,
 } from '../data/growthAnalyticsData';
+import { fetchGrowthAnalytics } from '../services/growthAnalyticsService';
 
 function formatTimestampNow() {
   return new Intl.DateTimeFormat('en-US', {
@@ -32,6 +35,7 @@ export default function GrowthAnalyticsPage({
   clients,
   leads,
   tasks,
+  apiToken = '',
   clientMetrics,
   currentUser,
   onClientMetricsChange,
@@ -50,6 +54,49 @@ export default function GrowthAnalyticsPage({
 
   const [drawerState, setDrawerState] = useState({ isOpen: false, editingMetric: null });
   const [notice, setNotice] = useState(null);
+  const [liveAnalytics, setLiveAnalytics] = useState(null);
+  const [analyticsError, setAnalyticsError] = useState('');
+
+  useEffect(() => {
+    if (!apiToken || !permissions.canViewBusinessGrowth) {
+      setLiveAnalytics(null);
+      setAnalyticsError('');
+      return undefined;
+    }
+    let cancelled = false;
+    setAnalyticsError('');
+    fetchGrowthAnalytics(apiToken).then((data) => {
+      if (!cancelled) setLiveAnalytics(data);
+    }).catch((error) => {
+      if (cancelled) return;
+      setLiveAnalytics(null);
+      setAnalyticsError(error.message || 'Could not load Growth Analytics from Neon.');
+    });
+    return () => { cancelled = true; };
+  }, [apiToken, permissions.canViewBusinessGrowth]);
+
+  const businessData = useMemo(() => liveAnalytics || {
+    clients,
+    invoices,
+    leads,
+    tasks,
+    projects: CLIENT_PROJECTS_MOCK.map((project) => {
+      const projectTasks = tasks.filter((task) => task.projectId === project.id || task.projectName === project.name);
+      return {
+        ...project,
+        projectName: project.name,
+        clientName: clients.find((client) => client.id === project.clientId)?.companyName || '',
+        taskCount: projectTasks.length,
+        completedTasks: projectTasks.filter((task) => task.status === 'Completed').length,
+        billedRevenue: invoices.filter((invoice) => invoice.projectId === project.id).reduce((sum, invoice) => sum + (Number(invoice.totalAmount) || 0), 0),
+      };
+    }),
+    teams: INITIAL_TEAMS.map((team) => {
+      const teamTasks = tasks.filter((task) => task.teamId === team.id);
+      const completedTasks = teamTasks.filter((task) => task.status === 'Completed').length;
+      return { ...team, taskCount: teamTasks.length, completedTasks, completionRate: teamTasks.length ? Math.round(completedTasks * 1000 / teamTasks.length) / 10 : 0, overdueTasks: teamTasks.filter((task) => task.status !== 'Completed' && task.dueDate < GROWTH_REFERENCE_TODAY).length };
+    }),
+  }, [liveAnalytics, clients, invoices, leads, tasks]);
 
   const scopedClients = useMemo(() => {
     if (permissions.isClientPortal) {
@@ -162,6 +209,13 @@ export default function GrowthAnalyticsPage({
         </div>
       )}
 
+      {permissions.canViewBusinessGrowth && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[#E4E1E0] bg-white px-4 py-2.5 text-[11px]" aria-live="polite">
+          <span className="font-medium text-[#52524E]">Analytics source: <strong className="text-[#292929]">{liveAnalytics ? 'Neon PostgreSQL' : 'Local sample data'}</strong></span>
+          {analyticsError && <span role="status" className="text-[#8E2A2A]">{analyticsError} Sample data remains available.</span>}
+        </div>
+      )}
+
       {/* Tabs + Date Range Filter Bar */}
       <section
         aria-label="Growth Analytics tabs and date range"
@@ -262,10 +316,12 @@ export default function GrowthAnalyticsPage({
       {/* Active Tab Content */}
       {activeTab === 'business' && permissions.canViewBusinessGrowth ? (
         <BusinessGrowthView
-          invoices={invoices}
-          clients={clients}
-          leads={leads}
-          tasks={tasks}
+          invoices={businessData.invoices}
+          clients={businessData.clients}
+          leads={businessData.leads}
+          tasks={businessData.tasks}
+          projects={businessData.projects}
+          teams={businessData.teams}
           rangeId={rangeId}
           customStart={customStart}
           customEnd={customEnd}

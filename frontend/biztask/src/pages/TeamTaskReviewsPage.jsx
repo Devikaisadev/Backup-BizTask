@@ -13,6 +13,7 @@ import {
 } from '../components/icons/NavIcons';
 import SubmissionDetailsDrawer from '../components/reviews/SubmissionDetailsDrawer';
 import TaskReviewsView from '../components/reviews/TaskReviewsView';
+import { updateTask } from '../services/taskService';
 import { ATTENDANCE_REFERENCE_TODAY } from '../data/attendanceData';
 import {
   applyTaskReviewDecision,
@@ -65,6 +66,7 @@ export default function TeamTaskReviewsPage({
   onTasksChange,
   onLogActivity,
   onEmitNotifications,
+  apiToken = '',
 }) {
   const leadEmployeeId = user?.linkedEmployeeId || 'EMP-1011';
   const userTeamId = user?.teamId;
@@ -290,7 +292,7 @@ export default function TeamTaskReviewsPage({
     }
   };
 
-  const handleApplyReviewDecision = (task, decisionType, comment) => {
+  const handleApplyReviewDecision = async (task, decisionType, comment) => {
     const result = applyTaskReviewDecision({
       task,
       decisionType,
@@ -305,9 +307,13 @@ export default function TeamTaskReviewsPage({
       return;
     }
 
-    onTasksChange((prev) =>
-      prev.map((t) => (t.id === task.id ? result.updatedTask : t)),
-    );
+    try {
+      if (apiToken) await updateTask(apiToken, task.id, result.updatedTask);
+      onTasksChange((prev) => prev.map((t) => (t.id === task.id ? result.updatedTask : t)));
+    } catch (error) {
+      setFeedbackBanner({ type: 'error', message: error.message || 'Failed to save task review.' });
+      return;
+    }
 
     if (result.notificationEvents?.length && onEmitNotifications) {
       onEmitNotifications(result.notificationEvents);

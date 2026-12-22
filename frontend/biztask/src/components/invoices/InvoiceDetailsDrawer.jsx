@@ -151,11 +151,11 @@ export default function InvoiceDetailsDrawer({
             </ul>
           </section>
 
-          {/* Mock Payment History */}
+          {/* Payment History */}
           <section>
             <div className="flex items-center justify-between gap-2 mb-2">
               <h3 className="text-[13px] font-semibold text-[#292929]">Payment History</h3>
-              <span className="text-[10px] font-medium text-[#6E6E6B]">Mock Records Only</span>
+              <span className="text-[10px] font-medium text-[#6E6E6B]">Saved Transactions</span>
             </div>
             {invoice.paymentHistory && invoice.paymentHistory.length > 0 ? (
               <ul className="space-y-2">

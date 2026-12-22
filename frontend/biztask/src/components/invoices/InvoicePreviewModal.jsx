@@ -2,13 +2,30 @@ import { useEffect, useState } from 'react';
 import { formatCurrencyAmount, formatFinanceDate } from '../../data/invoicesFinanceData';
 import StatusBadge from '../dashboard/StatusBadge';
 import { IconClose } from '../icons/NavIcons';
+import { downloadInvoicePdf } from '../../services/invoiceService';
 
 /**
  * Clean printable Invoice Preview modal separated from dashboard chrome.
  * Uses authorized business branding without fabricating GSTIN, registration, or banking details.
  */
-export default function InvoicePreviewModal({ invoice, onClose }) {
+export default function InvoicePreviewModal({ invoice, onClose, apiToken = '' }) {
   const [downloadMsg, setDownloadMsg] = useState('');
+  const [isDownloading, setIsDownloading] = useState(false);
+
+  const handleDownload = async () => {
+    if (isDownloading) return;
+    setIsDownloading(true);
+    setDownloadMsg('');
+    try {
+      if (!apiToken) throw new Error('Sign in to download invoice PDFs.');
+      await downloadInvoicePdf(apiToken, invoice.id);
+      setDownloadMsg('PDF downloaded.');
+    } catch (error) {
+      setDownloadMsg(error.message || 'Failed to download invoice PDF.');
+    } finally {
+      setIsDownloading(false);
+    }
+  };
 
   useEffect(() => {
     if (!invoice) return undefined;
@@ -56,13 +73,11 @@ export default function InvoicePreviewModal({ invoice, onClose }) {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setDownloadMsg('Demo PDF download queued (backend PDFKit required).');
-                setTimeout(() => setDownloadMsg(''), 3000);
-              }}
-              className="h-[32px] rounded-[24px] bg-[#292929] px-3.5 text-[12px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
+              onClick={handleDownload}
+              disabled={isDownloading}
+              className="h-[32px] rounded-[24px] bg-[#292929] px-3.5 text-[12px] font-medium text-white hover:bg-[#3A3A3A] disabled:cursor-wait disabled:opacity-60 cursor-pointer"
             >
-              Download PDF (Demo)
+              {isDownloading ? 'Generating PDF…' : 'Download PDF'}
             </button>
             <button
               type="button"

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { deleteClientRecord, saveClientRecord } from '../services/clientService';
 import ClientDirectoryTable from '../components/clients/ClientDirectoryTable';
 import ClientEditDrawer from '../components/clients/ClientEditDrawer';
 import ClientProfileDrawer from '../components/clients/ClientProfileDrawer';
@@ -37,6 +38,8 @@ export default function ClientManagementPage({
   onClientsChange,
   onOnboardingChange,
   onOpenTaskDetails,
+  apiToken,
+  clientRecordsLoadError = '',
 }) {
   const [activeTab, setActiveTab] = useState(() => initialTab); // 'all' | 'onboarding'
 
@@ -174,12 +177,11 @@ export default function ClientManagementPage({
     setPage(1);
   };
 
-  const handleSaveClientEdit = (clientId, formData) => {
-    onClientsChange((prev) =>
-      prev.map((c) =>
-        c.id === clientId
-          ? {
-              ...c,
+  const handleSaveClientEdit = async (clientId, formData) => {
+    const existing = clients.find((client) => client.id === clientId);
+    if (!existing) return;
+    const updated = {
+              ...existing,
               ...formData,
               initials: buildCompanyInitials(formData.companyName),
               activities: [
@@ -189,12 +191,16 @@ export default function ClientManagementPage({
                   text: `Client profile details updated by ${actorRoleLabel}.`,
                   timestamp: 'Just now',
                 },
-                ...(c.activities || []),
+                ...(existing.activities || []),
               ],
-            }
-          : c,
-      ),
-    );
+            };
+    try {
+      if (apiToken) await saveClientRecord(apiToken, 'client', updated);
+      onClientsChange((prev) => prev.map((client) => client.id === clientId ? updated : client));
+    } catch (error) {
+      setFeedback({ type: 'error', message: error.message });
+      return;
+    }
     setEditingClient(null);
     setFeedback({
       type: 'success',
@@ -202,26 +208,40 @@ export default function ClientManagementPage({
     });
   };
 
-  const handleConfirmToggleClientStatus = (clientId, nextStatus) => {
+  const handleDeleteClient = async (client) => {
+    if (!window.confirm(`Delete ${client.companyName}? This removes it from the client directory.`)) return;
+    try {
+      if (apiToken) await deleteClientRecord(apiToken, client.id);
+      onClientsChange((prev) => prev.filter((item) => item.id !== client.id));
+      setSelectedClientId(null);
+      setFeedback({ type: 'success', message: `${client.companyName} deleted.` });
+    } catch (error) {
+      setFeedback({ type: 'error', message: error.message });
+    }
+  };
+
+  const handleConfirmToggleClientStatus = async (clientId, nextStatus) => {
     const target = clients.find((c) => c.id === clientId);
     if (!target) return;
 
+    const updated = {
+      ...target,
+      status: nextStatus,
+      activities: [
+        { id: `ca-${Date.now()}`, type: 'Account Update', text: `Account status changed to ${nextStatus} by ${actorRoleLabel}.`, timestamp: 'Just now' },
+        ...(target.activities || []),
+      ],
+    };
+    try {
+      if (apiToken) await saveClientRecord(apiToken, 'client', updated);
+    } catch (error) {
+      setFeedback({ type: 'error', message: error.message });
+      return;
+    }
     onClientsChange((prev) =>
       prev.map((c) =>
         c.id === clientId
-          ? {
-              ...c,
-              status: nextStatus,
-              activities: [
-                {
-                  id: `ca-${Date.now()}`,
-                  type: 'Account Update',
-                  text: `Account status changed to ${nextStatus} by ${actorRoleLabel}.`,
-                  timestamp: 'Just now',
-                },
-                ...(c.activities || []),
-              ],
-            }
+          ? updated
           : c,
       ),
     );
@@ -232,7 +252,7 @@ export default function ClientManagementPage({
     });
   };
 
-  const handleConfirmApproveRequest = (requestId) => {
+  const handleConfirmApproveRequest = async (requestId) => {
     const req = onboardingRequests.find((r) => r.id === requestId);
     if (!req) return;
 
@@ -285,6 +305,15 @@ export default function ClientManagementPage({
       ],
     };
 
+    try {
+      if (apiToken) {
+        await saveClientRecord(apiToken, 'client', newClient);
+        await saveClientRecord(apiToken, 'onboarding', { ...req, approvalStatus: 'Approved' });
+      }
+    } catch (error) {
+      setFeedback({ type: 'error', message: error.message });
+      return;
+    }
     onClientsChange((prev) => [newClient, ...prev]);
     onOnboardingChange((prev) =>
       prev.map((r) =>
@@ -299,10 +328,17 @@ export default function ClientManagementPage({
     });
   };
 
-  const handleConfirmRejectRequest = (requestId, reason) => {
+  const handleConfirmRejectRequest = async (requestId, reason) => {
     const req = onboardingRequests.find((r) => r.id === requestId);
     if (!req) return;
 
+    const rejected = { ...req, approvalStatus: 'Rejected', rejectionReason: reason };
+    try {
+      if (apiToken) await saveClientRecord(apiToken, 'onboarding', rejected);
+    } catch (error) {
+      setFeedback({ type: 'error', message: error.message });
+      return;
+    }
     onOnboardingChange((prev) =>
       prev.map((r) =>
         r.id === requestId
@@ -344,6 +380,11 @@ export default function ClientManagementPage({
       </section>
 
       {/* Feedback Banner */}
+      {clientRecordsLoadError && (
+        <div role="alert" className="rounded-[14px] border border-[#E6B8B8] bg-[#FBE4E4] px-4 py-3 text-[12px] text-[#8E2A2A]">
+          Client API error: {clientRecordsLoadError}
+        </div>
+      )}
       {feedback && (
         <div
           role={feedback.type === 'error' ? 'alert' : 'status'}
@@ -602,6 +643,7 @@ export default function ClientManagementPage({
           onRequestToggleStatus={(client) =>
             setActionModal({ type: 'toggle-client-status', client })
           }
+          onDeleteClient={handleDeleteClient}
           onClearFilters={handleClearFilters}
         />
       ) : (

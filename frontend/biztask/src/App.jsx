@@ -45,6 +45,7 @@ import { INITIAL_CONTENT_ITEMS } from './data/contentCalendarData';
 import { buildInitials, INITIAL_EMPLOYEES } from './data/employeeManagementData';
 import { INITIAL_CLIENT_GROWTH_METRICS } from './data/growthAnalyticsData';
 import { INITIAL_INVOICES } from './data/invoicesFinanceData';
+import { fetchInvoices } from './services/invoiceService';
 import { INITIAL_MEETINGS } from './data/meetingsData';
 import { INITIAL_LEADS } from './data/salesPipelineData';
 import { INITIAL_TASKS } from './data/taskManagementData';
@@ -83,6 +84,10 @@ import {
   changeUserPassword,
 } from './services/authService';
 import { fetchEmployees } from './services/employeeService';
+import { fetchClientRecords, saveClientRecord } from './services/clientService';
+import { fetchLeads } from './services/leadService';
+import { fetchMeetings } from './services/meetingService';
+import { fetchContentItems } from './services/contentService';
 import { fetchTasks } from './services/taskService';
 import MeetingsPage from './pages/MeetingsPage';
 import MyTasksPage from './pages/MyTasksPage';
@@ -341,14 +346,109 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   const [sharedOnboardingRequests, setSharedOnboardingRequests] = useState(
     INITIAL_ONBOARDING_REQUESTS,
   );
+  const [clientRecordsLoadError, setClientRecordsLoadError] = useState('');
+  useEffect(() => {
+    const token = backendSession?.token;
+    if (!token || ![PORTAL_ROLES.SUPER_ADMIN, PORTAL_ROLES.ADMIN].includes(activeRole)) return;
+    let cancelled = false;
+    setClientRecordsLoadError('');
+    fetchClientRecords(token).then(({ records }) => {
+      if (cancelled || !records.length) return;
+      const clientRecords = records.filter((record) => record.type === 'client');
+      const clientOverrides = new Map(clientRecords.filter((record) => !record.deleted).map((record) => [record.id, record.payload]));
+      const deletedIds = new Set(clientRecords.filter((record) => record.deleted).map((record) => record.id));
+      setSharedClients((current) => {
+        const updated = current.filter((client) => !deletedIds.has(client.id)).map((client) => clientOverrides.get(client.id) || client);
+        const known = new Set(updated.map((client) => client.id));
+        return [...clientOverrides.values()].filter((client) => !known.has(client.id)).concat(updated);
+      });
+      const onboardingRecords = records.filter((record) => record.type === 'onboarding');
+      if (onboardingRecords.length) {
+        const overrides = new Map(onboardingRecords.map((record) => [record.id, record.payload]));
+        setSharedOnboardingRequests((current) => current.map((request) => overrides.get(request.id) || request));
+      }
+    }).catch((error) => {
+      if (!cancelled) setClientRecordsLoadError(error.message || 'Failed to load clients from backend.');
+    });
+    return () => { cancelled = true; };
+  }, [backendSession?.token, activeRole]);
   const [sharedLeads, setSharedLeads] = useState(INITIAL_LEADS);
+  const [leadsLoadError, setLeadsLoadError] = useState('');
+  useEffect(() => {
+    const token = backendSession?.token;
+    if (!token || ![PORTAL_ROLES.SUPER_ADMIN, PORTAL_ROLES.ADMIN].includes(activeRole)) return;
+    let cancelled = false;
+    setLeadsLoadError('');
+    fetchLeads(token).then(({ leads: persistedLeads }) => {
+      if (cancelled || !persistedLeads.length) return;
+      setSharedLeads((current) => {
+        const persisted = new Map(persistedLeads.map((lead) => [lead.id, lead]));
+        const merged = current.map((lead) => persisted.get(lead.id) || lead);
+        const localIds = new Set(merged.map((lead) => lead.id));
+        return [...persistedLeads.filter((lead) => !localIds.has(lead.id)), ...merged];
+      });
+    }).catch((error) => {
+      if (!cancelled) setLeadsLoadError(error.message || 'Failed to load leads from Neon.');
+    });
+    return () => { cancelled = true; };
+  }, [backendSession?.token, activeRole]);
   const [sharedMeetings, setSharedMeetings] = useState(INITIAL_MEETINGS);
+  const [meetingsLoadError, setMeetingsLoadError] = useState('');
+  useEffect(() => {
+    const token = backendSession?.token;
+    if (!token) return;
+    let cancelled = false;
+    setMeetingsLoadError('');
+    fetchMeetings(token).then((persistedMeetings) => {
+      if (cancelled || !persistedMeetings.length) return;
+      setSharedMeetings((current) => {
+        const persistedById = new Map(persistedMeetings.map((meeting) => [meeting.id, meeting]));
+        const merged = current.map((meeting) => persistedById.get(meeting.id) || meeting);
+        const currentIds = new Set(merged.map((meeting) => meeting.id));
+        return [...persistedMeetings.filter((meeting) => !currentIds.has(meeting.id)), ...merged];
+      });
+    }).catch((error) => {
+      if (!cancelled) setMeetingsLoadError(error.message || 'Failed to load meetings from Neon.');
+    });
+    return () => { cancelled = true; };
+  }, [backendSession?.token]);
   const [sharedContentItems, setSharedContentItems] = useState(INITIAL_CONTENT_ITEMS);
+  const [contentLoadError, setContentLoadError] = useState('');
+  useEffect(() => {
+    const token = backendSession?.token;
+    if (!token) return;
+    let cancelled = false;
+    setContentLoadError('');
+    fetchContentItems(token).then(({ items: persistedItems, deletedIds = [] }) => {
+      if (cancelled) return;
+      const deleted = new Set(deletedIds);
+      const persistedById = new Map(persistedItems.map((item) => [item.id, item]));
+      setSharedContentItems((current) => {
+        const merged = current.filter((item) => !deleted.has(item.id)).map((item) => persistedById.get(item.id) || item);
+        const knownIds = new Set(merged.map((item) => item.id));
+        return [...persistedItems.filter((item) => !knownIds.has(item.id)), ...merged];
+      });
+    }).catch((error) => {
+      if (!cancelled) setContentLoadError(error.message || 'Failed to load content from Neon.');
+    });
+    return () => { cancelled = true; };
+  }, [backendSession?.token]);
   const [sharedAttendanceRecords, setSharedAttendanceRecords] = useState(() =>
     buildInitialAttendanceRecords(INITIAL_EMPLOYEES),
   );
   const [sharedLeaveRequests, setSharedLeaveRequests] = useState(INITIAL_LEAVE_WFH_REQUESTS);
   const [sharedInvoices, setSharedInvoices] = useState(INITIAL_INVOICES);
+  useEffect(() => {
+    const token = backendSession?.token;
+    if (!token || ![PORTAL_ROLES.SUPER_ADMIN, PORTAL_ROLES.ADMIN, PORTAL_ROLES.CLIENT].includes(activeRole)) return undefined;
+    let cancelled = false;
+    fetchInvoices(token).then((invoices) => {
+      if (!cancelled) setSharedInvoices(invoices);
+    }).catch((error) => {
+      console.error('Failed to load invoices from Neon:', error.message);
+    });
+    return () => { cancelled = true; };
+  }, [backendSession?.token, activeRole]);
   const [sharedClientMetrics, setSharedClientMetrics] = useState(INITIAL_CLIENT_GROWTH_METRICS);
   const [sharedActivityLogs, setSharedActivityLogs] = useState(INITIAL_ACTIVITY_LOGS);
   const [sharedDailyReportReviews, setSharedDailyReportReviews] = useState({});
@@ -1152,7 +1252,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             }
           />
         ) : !isProfileView && activeItem.id === 'invoices' ? (
-          <ClientInvoicesPage user={currentUser} invoices={sharedInvoices} />
+          <ClientInvoicesPage user={currentUser} invoices={sharedInvoices} apiToken={backendSession?.token || ''} />
         ) : !isProfileView && activeItem.id === 'content-calendar' ? (
           <ContentCalendarPage
             role={activeRole}
@@ -1164,6 +1264,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             tasks={sharedTasks}
             currentUser={currentUser}
             onItemsChange={setSharedContentItems}
+            authToken={backendSession?.token || ''}
+            contentLoadError={contentLoadError}
             onLogActivity={appendDemoActivity}
           />
         ) : !isProfileView && activeItem.id === 'growth' ? (
@@ -1178,6 +1280,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             tasks={sharedTasks}
             currentUser={currentUser}
             onMeetingsChange={setSharedMeetings}
+            authToken={backendSession?.token || ''}
+            meetingsLoadError={meetingsLoadError}
             onLogActivity={appendDemoActivity}
             openMeetingIdSignal={openMeetingIdSignal}
             onConsumeMeetingIdSignal={() => setOpenMeetingIdSignal(null)}
@@ -1336,6 +1440,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             tasks={sharedTasks}
             currentUser={currentUser}
             onMeetingsChange={setSharedMeetings}
+            authToken={backendSession?.token || ''}
+            meetingsLoadError={meetingsLoadError}
             onLogActivity={appendDemoActivity}
             openMeetingIdSignal={openMeetingIdSignal}
             onConsumeMeetingIdSignal={() => setOpenMeetingIdSignal(null)}
@@ -1350,6 +1456,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             tasks={sharedTasks}
             currentUser={currentUser}
             onItemsChange={setSharedContentItems}
+            authToken={backendSession?.token || ''}
+            contentLoadError={contentLoadError}
             onLogActivity={appendDemoActivity}
           />
         ) : !isProfileView && activeItem.id === 'teams' ? (
@@ -1500,6 +1608,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             onTasksChange={setSharedTasks}
             onLogActivity={appendDemoActivity}
             onEmitNotifications={handleEmitReviewNotifications}
+            apiToken={backendSession?.token || ''}
           />
         ) : !isProfileView && activeItem.id === 'attendance' ? (
           <AttendanceLeavePage
@@ -1527,6 +1636,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
               }))
             }
             onLogActivity={appendDemoActivity}
+            apiToken={backendSession?.token || ''}
           />
         ) : !isProfileView && activeItem.id === 'meetings' ? (
           <MeetingsPage
@@ -1538,6 +1648,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             tasks={sharedTasks}
             currentUser={currentUser}
             onMeetingsChange={setSharedMeetings}
+            authToken={backendSession?.token || ''}
+            meetingsLoadError={meetingsLoadError}
             onLogActivity={appendDemoActivity}
             openMeetingIdSignal={openMeetingIdSignal}
             onConsumeMeetingIdSignal={() => setOpenMeetingIdSignal(null)}
@@ -1552,6 +1664,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             tasks={sharedTasks}
             currentUser={currentUser}
             onItemsChange={setSharedContentItems}
+            authToken={backendSession?.token || ''}
+            contentLoadError={contentLoadError}
             onLogActivity={appendDemoActivity}
           />
         ) : !isProfileView && activeItem.id === 'clients' ? (
@@ -1656,6 +1770,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             tasks={sharedTasks}
             currentUser={currentUser}
             onMeetingsChange={setSharedMeetings}
+            authToken={backendSession?.token || ''}
+            meetingsLoadError={meetingsLoadError}
             onLogActivity={appendDemoActivity}
             openMeetingIdSignal={openMeetingIdSignal}
             onConsumeMeetingIdSignal={() => setOpenMeetingIdSignal(null)}
@@ -1670,6 +1786,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             tasks={sharedTasks}
             currentUser={currentUser}
             onItemsChange={setSharedContentItems}
+            authToken={backendSession?.token || ''}
+            contentLoadError={contentLoadError}
             onLogActivity={appendDemoActivity}
           />
         ) : !isProfileView && activeItem.id === 'teams' ? (
@@ -1827,6 +1945,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           invoices={sharedInvoices}
           initialTab={clientInitialTab}
           onClientsChange={handleClientsSync}
+          apiToken={backendSession?.token}
+          clientRecordsLoadError={clientRecordsLoadError}
           onOnboardingChange={setSharedOnboardingRequests}
           onOpenTaskDetails={(taskId) => navigateTo('tasks', { openTaskId: taskId })}
         />
@@ -1837,15 +1957,17 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           clients={sharedClients}
           onboardingRequests={sharedOnboardingRequests}
           onLeadsChange={setSharedLeads}
-          onQueueOnboardingRequest={(lead) => {
+          apiToken={backendSession?.token}
+          leadsLoadError={leadsLoadError}
+          onQueueOnboardingRequest={async (lead) => {
             const nextNum =
               sharedOnboardingRequests.reduce((max, r) => {
                 const parsed = Number(String(r.id).replace('ONB-', ''));
                 return Number.isFinite(parsed) ? Math.max(max, parsed) : max;
               }, 303) + 1;
-            setSharedOnboardingRequests((prev) => [
-              {
+            const request = {
                 id: `ONB-${nextNum}`,
+                leadId: lead.id,
                 companyName: lead.companyName,
                 contactPerson: lead.contactPerson,
                 email: lead.email,
@@ -1858,9 +1980,9 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
                 source: `Sales Pipeline · Converted Lead ${lead.id}`,
                 notes: lead.notes || 'Converted from Sales Pipeline; pending Admin approval.',
                 rejectionReason: '',
-              },
-              ...prev,
-            ]);
+              };
+            if (backendSession?.token) await saveClientRecord(backendSession.token, 'onboarding', request);
+            setSharedOnboardingRequests((prev) => [request, ...prev]);
             appendDemoActivity({
               module: 'Sales Pipeline',
               moduleRouteId: 'sales-pipeline',
@@ -1871,6 +1993,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
               previousValues: { stage: lead.stage },
               updatedValues: { stage: 'Converted', onboardingStatus: 'Pending Approval' },
             });
+            return request;
           }}
           onNavigateClientOnboarding={() =>
             navigateTo('clients', { initialTab: 'onboarding' })
@@ -1884,6 +2007,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           clients={sharedClients}
           currentUser={currentUser}
           onMeetingsChange={setSharedMeetings}
+          authToken={backendSession?.token || ''}
+          meetingsLoadError={meetingsLoadError}
           openMeetingIdSignal={openMeetingIdSignal}
           onConsumeMeetingIdSignal={() => setOpenMeetingIdSignal(null)}
         />
@@ -1897,6 +2022,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           tasks={sharedTasks}
           currentUser={currentUser}
           onItemsChange={setSharedContentItems}
+          authToken={backendSession?.token || ''}
+          contentLoadError={contentLoadError}
         />
       ) : !isProfileView && activeItem.id === 'attendance' ? (
         <AttendanceLeavePage
@@ -1918,6 +2045,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           attendanceRecords={sharedAttendanceRecords}
           currentUser={currentUser}
           onTasksChange={setSharedTasks}
+          apiToken={backendSession?.token || ''}
         />
       ) : !isProfileView && activeItem.id === 'invoices-finance' ? (
         <InvoicesFinancePage
@@ -1925,10 +2053,12 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           clients={sharedClients}
           currentUser={currentUser}
           onInvoicesChange={setSharedInvoices}
+          apiToken={backendSession?.token || ''}
         />
       ) : !isProfileView && activeItem.id === 'growth-analytics' ? (
         <GrowthAnalyticsPage
           role={activeRole}
+          authenticatedClientId={currentUser.clientId || null}
           invoices={sharedInvoices}
           clients={sharedClients}
           leads={sharedLeads}
@@ -1936,6 +2066,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           clientMetrics={sharedClientMetrics}
           currentUser={currentUser}
           onClientMetricsChange={setSharedClientMetrics}
+          apiToken={backendSession?.token || ''}
         />
       ) : !isProfileView && activeItem.id === 'activity-logs' ? (
         <ActivityLogsPage

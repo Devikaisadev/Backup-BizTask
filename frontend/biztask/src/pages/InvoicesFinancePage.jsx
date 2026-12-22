@@ -17,6 +17,7 @@ import InvoiceDirectoryTable from '../components/invoices/InvoiceDirectoryTable'
 import InvoiceFormDrawer from '../components/invoices/InvoiceFormDrawer';
 import InvoicePreviewModal from '../components/invoices/InvoicePreviewModal';
 import RecordPaymentModal from '../components/invoices/RecordPaymentModal';
+import { createInvoice, deleteInvoice, downloadInvoiceReport, queueInvoiceReminder, recordInvoicePayment, updateInvoice, updateInvoiceStatus } from '../services/invoiceService';
 import {
   computeFinanceKpis,
   FINANCE_REFERENCE_TODAY,
@@ -47,6 +48,7 @@ export default function InvoicesFinancePage({
   clients,
   currentUser,
   onInvoicesChange,
+  apiToken = '',
 }) {
   // Search, Filters, Sort & Pagination
   const [searchQuery, setSearchQuery] = useState('');
@@ -158,226 +160,127 @@ export default function InvoicesFinancePage({
     return `INV-${maxInv + 1}`;
   };
 
-  const handleSaveDraft = (payload) => {
-    const nowLabel = formatTimestampNow();
-    const actor = currentUser?.name || 'Aarav Mehta';
+  const replaceInvoice = (invoice) => onInvoicesChange((prev) => [invoice, ...prev.filter((item) => item.id !== invoice.id)]);
+
+  const handleSaveDraft = async (payload) => {
     const editing = formState.editingInvoice;
-
-    if (editing) {
-      onInvoicesChange((prev) =>
-        prev.map((inv) =>
-          inv.id === editing.id
-            ? {
-                ...inv,
-                ...payload,
-                status: 'Draft',
-                timeline: [
-                  ...(inv.timeline || []),
-                  { timestamp: nowLabel, text: `Draft updated by ${actor}.` },
-                ],
-              }
-            : inv,
-        ),
-      );
-      setNotice(`Updated draft ${editing.invoiceNumber}.`);
-    } else {
-      const draftNumber = getNextDraftNumber();
-      const newInv = {
-        id: `inv-${Date.now()}`,
-        invoiceNumber: draftNumber,
-        ...payload,
-        amountPaid: 0,
-        status: 'Draft',
-        paymentHistory: [],
-        reminderHistory: [],
-        timeline: [{ timestamp: nowLabel, text: `Draft ${draftNumber} created by ${actor}.` }],
-      };
-      onInvoicesChange((prev) => [newInv, ...prev]);
-      setNotice(`Saved draft ${draftNumber}. Backend numbering applies when issued.`);
-    }
-    setFormState({ isOpen: false, editingInvoice: null });
-  };
-
-  const handleConfirmIssueOrCancel = (actionObj, reason) => {
-    const nowLabel = formatTimestampNow();
-    const actor = currentUser?.name || 'Aarav Mehta';
-
-    if (actionObj.type === 'cancel') {
-      const target = actionObj.target;
-      onInvoicesChange((prev) =>
-        prev.map((inv) =>
-          inv.id === target.id
-            ? {
-                ...inv,
-                status: 'Cancelled',
-                timeline: [
-                  ...(inv.timeline || []),
-                  { timestamp: nowLabel, text: `Cancelled by ${actor}: ${reason}` },
-                ],
-              }
-            : inv,
-        ),
-      );
-      setConfirmAction(null);
-      setNotice(`Cancelled invoice ${target.invoiceNumber}; excluded from active receivables.`);
-      return;
-    }
-
-    // Issue invoice (either from form payload or existing Draft)
-    const issuedNumber = getNextIssuedNumber();
-    if (actionObj.isNewForm) {
-      const payload = actionObj.target;
-      const editing = formState.editingInvoice;
-
-      if (editing) {
-        onInvoicesChange((prev) =>
-          prev.map((inv) =>
-            inv.id === editing.id
-              ? {
-                  ...inv,
-                  ...payload,
-                  invoiceNumber: issuedNumber,
-                  status: 'Issued',
-                  timeline: [
-                    ...(inv.timeline || []),
-                    {
-                      timestamp: nowLabel,
-                      text: `Issued as ${issuedNumber} (mock backend number) by ${actor}.`,
-                    },
-                  ],
-                }
-              : inv,
-          ),
-        );
-      } else {
-        const newInv = {
-          id: `inv-${Date.now()}`,
-          invoiceNumber: issuedNumber,
-          ...payload,
-          amountPaid: 0,
-          status: 'Issued',
-          paymentHistory: [],
-          reminderHistory: [],
-          timeline: [
-            {
-              timestamp: nowLabel,
-              text: `Invoice ${issuedNumber} issued by ${actor}.`,
-            },
-          ],
-        };
-        onInvoicesChange((prev) => [newInv, ...prev]);
-        setSelectedInvoiceId(newInv.id);
+    try {
+      if (!apiToken) {
+        const invoice = editing
+          ? { ...editing, ...payload, status: 'Draft' }
+          : { id: `inv-${Date.now()}`, invoiceNumber: getNextDraftNumber(), ...payload, amountPaid: 0, status: 'Draft', paymentHistory: [], reminderHistory: [], timeline: [] };
+        if (editing) onInvoicesChange((prev) => prev.map((item) => item.id === editing.id ? invoice : item));
+        else onInvoicesChange((prev) => [invoice, ...prev]);
+        setNotice(`Saved draft ${invoice.invoiceNumber}.`);
+        setFormState({ isOpen: false, editingInvoice: null });
+        return;
       }
+      const invoice = editing
+        ? await updateInvoice(apiToken, editing.id, payload)
+        : await createInvoice(apiToken, { ...payload, status: 'Draft' });
+      replaceInvoice(invoice);
+      setNotice(`${editing ? 'Updated' : 'Saved'} draft ${invoice.invoiceNumber}.`);
       setFormState({ isOpen: false, editingInvoice: null });
+    } catch (error) {
+      setNotice(error.message || 'Failed to save invoice.');
+    }
+  };
+
+  const handleConfirmIssueOrCancel = async (actionObj, reason) => {
+    try {
+      if (!apiToken) {
+        const target = actionObj.target;
+        if (actionObj.type === 'cancel') {
+          onInvoicesChange((prev) => prev.map((item) => item.id === target.id ? { ...item, status: 'Cancelled' } : item));
+          setConfirmAction(null);
+          setNotice(`Cancelled invoice ${target.invoiceNumber}.`);
+          return;
+        }
+        const invoice = actionObj.isNewForm
+          ? { ...(formState.editingInvoice || {}), ...target, id: formState.editingInvoice?.id || `inv-${Date.now()}`, invoiceNumber: getNextIssuedNumber(), status: 'Issued', amountPaid: 0, paymentHistory: [], reminderHistory: [], timeline: [] }
+          : { ...target, invoiceNumber: getNextIssuedNumber(), status: 'Issued' };
+        if (actionObj.isNewForm && !formState.editingInvoice) onInvoicesChange((prev) => [invoice, ...prev]);
+        else onInvoicesChange((prev) => prev.map((item) => item.id === invoice.id ? invoice : item));
+        if (actionObj.isNewForm) setFormState({ isOpen: false, editingInvoice: null });
+        setConfirmAction(null);
+        setNotice(`Issued invoice ${invoice.invoiceNumber}.`);
+        return;
+      }
+      let invoice;
+      if (actionObj.type === 'cancel') {
+        invoice = await updateInvoiceStatus(apiToken, actionObj.target.id, 'Cancelled', reason);
+      } else if (actionObj.isNewForm) {
+        const payload = actionObj.target;
+        if (formState.editingInvoice) await updateInvoice(apiToken, formState.editingInvoice.id, payload);
+        invoice = formState.editingInvoice
+          ? await updateInvoiceStatus(apiToken, formState.editingInvoice.id, 'Issued')
+          : await createInvoice(apiToken, { ...payload, status: 'Issued' });
+        setFormState({ isOpen: false, editingInvoice: null });
+      } else {
+        invoice = await updateInvoiceStatus(apiToken, actionObj.target.id, 'Issued');
+      }
+      replaceInvoice(invoice);
+      if (actionObj.isNewForm && !formState.editingInvoice) setSelectedInvoiceId(invoice.id);
       setConfirmAction(null);
-      setNotice(`Issued invoice ${issuedNumber} (demo frontend sequence).`);
+      setNotice(actionObj.type === 'cancel' ? `Cancelled invoice ${invoice.invoiceNumber}.` : `Issued invoice ${invoice.invoiceNumber}.`);
+    } catch (error) {
+      setNotice(error.message || 'Failed to update invoice.');
+    }
+  };
+
+  const handleRecordPayment = async (invoice, paymentInput) => {
+    try {
+      if (!apiToken) {
+        const amountPaid = (invoice.amountPaid || 0) + paymentInput.amount;
+        const status = amountPaid >= invoice.totalAmount ? 'Paid' : invoice.dueDate < FINANCE_REFERENCE_TODAY ? 'Overdue' : 'Partially Paid';
+        const updated = { ...invoice, amountPaid, status, paymentHistory: [...(invoice.paymentHistory || []), { ...paymentInput, id: `pay-${Date.now()}`, isMock: true }] };
+        replaceInvoice(updated);
+        setPaymentTarget(null);
+        setNotice(`Recorded payment on ${invoice.invoiceNumber} (${status}).`);
+        return;
+      }
+      const updated = await recordInvoicePayment(apiToken, invoice.id, paymentInput);
+      replaceInvoice(updated);
+      setPaymentTarget(null);
+      setNotice(`Recorded payment on ${updated.invoiceNumber} (${updated.status}).`);
+    } catch (error) {
+      setNotice(error.message || 'Failed to record payment.');
+    }
+  };
+
+  const handleDeleteDraft = async (invoice) => {
+    try {
+      if (!apiToken) {
+        onInvoicesChange((prev) => prev.filter((item) => item.id !== invoice.id));
+        setNotice(`Deleted draft ${invoice.invoiceNumber}.`);
+        return;
+      }
+      await deleteInvoice(apiToken, invoice.id);
+      onInvoicesChange((prev) => prev.filter((item) => item.id !== invoice.id));
+      setNotice(`Deleted draft ${invoice.invoiceNumber}.`);
+    } catch (error) {
+      setNotice(error.message || 'Failed to delete invoice.');
+    }
+  };
+
+  const handleSendReminder = async (invoice) => {
+    const nowLabel = formatTimestampNow();
+    try {
+      const updated = apiToken
+        ? await queueInvoiceReminder(apiToken, invoice.id)
+        : { ...invoice, reminderHistory: [...(invoice.reminderHistory || []), { timestamp: nowLabel, note: 'Overdue reminder queued.' }] };
+      replaceInvoice(updated);
+      setNotice(`Queued overdue reminder for ${invoice.invoiceNumber}.`);
+    } catch (error) { setNotice(error.message || 'Failed to queue reminder.'); }
+  };
+
+  const handleExport = async (spec) => {
+    if (!apiToken) {
+      setNotice(`Finance report prepared for ${spec.startDate} to ${spec.endDate}.`);
       return;
     }
-
-    const draftTarget = actionObj.target;
-    onInvoicesChange((prev) =>
-      prev.map((inv) =>
-        inv.id === draftTarget.id
-          ? {
-              ...inv,
-              invoiceNumber: issuedNumber,
-              status: 'Issued',
-              timeline: [
-                ...(inv.timeline || []),
-                { timestamp: nowLabel, text: `Issued as ${issuedNumber} by ${actor}.` },
-              ],
-            }
-          : inv,
-      ),
-    );
-    setConfirmAction(null);
-    setNotice(`Issued draft as ${issuedNumber}.`);
-  };
-
-  const handleRecordPayment = (invoice, paymentInput) => {
-    const nowLabel = formatTimestampNow();
-    const newPaid = Math.round(((invoice.amountPaid || 0) + paymentInput.amount) * 100) / 100;
-    const remaining = Math.max(0, Math.round(((invoice.totalAmount || 0) - newPaid) * 100) / 100);
-
-    let nextStatus = invoice.status;
-    if (remaining <= 0) {
-      nextStatus = 'Paid';
-    } else if (invoice.dueDate && invoice.dueDate < FINANCE_REFERENCE_TODAY) {
-      nextStatus = 'Overdue';
-    } else {
-      nextStatus = 'Partially Paid';
-    }
-
-    const paymentEntry = {
-      id: `pay-${Date.now()}`,
-      amount: paymentInput.amount,
-      date: paymentInput.date,
-      method: paymentInput.method,
-      reference: paymentInput.reference,
-      notes: paymentInput.notes || 'Mock payment recorded.',
-      isMock: true,
-    };
-
-    onInvoicesChange((prev) =>
-      prev.map((inv) =>
-        inv.id === invoice.id
-          ? {
-              ...inv,
-              amountPaid: newPaid,
-              status: nextStatus,
-              paymentHistory: [...(inv.paymentHistory || []), paymentEntry],
-              timeline: [
-                ...(inv.timeline || []),
-                {
-                  timestamp: nowLabel,
-                  text: `Recorded mock payment of ${formatCurrencyAmount(paymentInput.amount, inv.currency)} (${nextStatus}).`,
-                },
-              ],
-            }
-          : inv,
-      ),
-    );
-
-    setPaymentTarget(null);
-    setNotice(
-      `Recorded mock payment of ${formatCurrencyAmount(paymentInput.amount, invoice.currency)} on ${invoice.invoiceNumber} (${nextStatus}).`,
-    );
-  };
-
-  const handleSendReminder = (invoice) => {
-    const nowLabel = formatTimestampNow();
-    onInvoicesChange((prev) =>
-      prev.map((inv) =>
-        inv.id === invoice.id
-          ? {
-              ...inv,
-              reminderHistory: [
-                ...(inv.reminderHistory || []),
-                {
-                  timestamp: nowLabel,
-                  note: 'Overdue reminder queued in frontend demo state.',
-                },
-              ],
-              timeline: [
-                ...(inv.timeline || []),
-                {
-                  timestamp: nowLabel,
-                  text: 'Overdue payment reminder queued (backend email/WhatsApp dispatch pending).',
-                },
-              ],
-            }
-          : inv,
-      ),
-    );
-    setNotice(
-      `Queued overdue reminder for ${invoice.invoiceNumber} (${invoice.clientName}). Actual email/WhatsApp notifications require backend dispatch.`,
-    );
-  };
-
-  const handleExportDemo = (spec) => {
-    setNotice(
-      `Demo Finance Export (${spec.format.toUpperCase()}): ${spec.startDate} to ${spec.endDate}. Backend ExcelJS / PDFKit endpoint required to download file.`,
-    );
+    await downloadInvoiceReport(apiToken, spec);
+    setNotice(`Downloaded finance report (${spec.startDate} to ${spec.endDate}).`);
   };
 
   return (
@@ -392,7 +295,7 @@ export default function InvoicesFinancePage({
             Invoices & Finance
           </h2>
           <p className="mt-1 text-[12px] text-[#666662]">
-            Track client invoicing, receivable balances, mock payment logs, and overdue reminders.
+            Track client invoices, receivable balances, recorded payments, and overdue reminders.
           </p>
         </div>
 
@@ -450,7 +353,7 @@ export default function InvoicesFinancePage({
         <KpiCard
           title="Payments Received"
           value={formatCurrencyAmount(kpis.paymentsReceived, 'INR')}
-          subtitle="Verified mock receipts logged"
+          subtitle="Recorded payment transactions"
           tone="green"
           icon={<IconCheckCircle className="w-[18px] h-[18px]" />}
           onClick={() => setStatusFilter('Paid')}
@@ -606,6 +509,7 @@ export default function InvoicesFinancePage({
         onSelectInvoice={(inv) => setSelectedInvoiceId(inv.id)}
         onPreviewInvoice={(inv) => setPreviewInvoice(inv)}
         onEditDraft={(inv) => setFormState({ isOpen: true, editingInvoice: inv })}
+        onDeleteDraft={handleDeleteDraft}
         onIssueDraft={(inv) =>
           setConfirmAction({ type: 'issue', target: inv, isNewForm: false })
         }
@@ -652,6 +556,7 @@ export default function InvoicesFinancePage({
 
       <InvoicePreviewModal
         invoice={previewInvoice}
+        apiToken={apiToken}
         onClose={() => setPreviewInvoice(null)}
       />
 
@@ -671,7 +576,7 @@ export default function InvoicesFinancePage({
         isOpen={isExportOpen}
         clients={clients}
         onClose={() => setIsExportOpen(false)}
-        onExportDemo={handleExportDemo}
+        onExport={handleExport}
       />
     </div>
   );

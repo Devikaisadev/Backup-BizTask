@@ -7,8 +7,7 @@ import {
 import { IconClose } from '../icons/NavIcons';
 
 /**
- * Mock Record Payment dialog validating positive payment amounts <= outstanding balance.
- * Clearly identifies mock payment tracking (no real payment gateway integration).
+ * Manual payment entry dialog. The backend records the transaction; no gateway charge is made.
  */
 export default function RecordPaymentModal({ invoice, onClose, onRecordPayment }) {
   if (!invoice) return null;
@@ -71,7 +70,7 @@ function RecordPaymentModalContent({ invoice, onClose, onRecordPayment }) {
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
-      aria-label={`Record mock payment for ${invoice.invoiceNumber}`}
+      aria-label={`Record payment for ${invoice.invoiceNumber}`}
     >
       <div
         className="fixed inset-0 bg-[#292929]/40"
@@ -85,7 +84,7 @@ function RecordPaymentModalContent({ invoice, onClose, onRecordPayment }) {
       >
         <div className="flex items-start justify-between gap-3 border-b border-[#E4E1E0] pb-3">
           <div>
-            <h3 className="text-[16px] font-semibold text-[#292929]">Record Payment (Mock)</h3>
+            <h3 className="text-[16px] font-semibold text-[#292929]">Record Payment</h3>
             <p className="mt-0.5 text-[12px] text-[#666662]">
               {invoice.invoiceNumber} · Outstanding:{' '}
               <strong className="text-[#292929]">
@@ -188,7 +187,7 @@ function RecordPaymentModalContent({ invoice, onClose, onRecordPayment }) {
         {error && <p role="alert" className="text-[11px] text-[#8E2A2A]">{error}</p>}
 
         <p className="rounded-[10px] border border-[#E4E1E0] bg-[#F8F8F6] px-3 py-2 text-[11px] text-[#52524E]">
-          Mock payment tracking only: no payment gateway transaction is processed.
+          This saves a manually received payment; it does not charge a payment method.
         </p>
 
         <div className="flex items-center justify-end gap-2 pt-1">
@@ -203,7 +202,7 @@ function RecordPaymentModalContent({ invoice, onClose, onRecordPayment }) {
             type="submit"
             className="h-[36px] rounded-[24px] bg-[#292929] px-5 text-[12px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
           >
-            Save Mock Payment
+            Save Payment
           </button>
         </div>
       </form>

@@ -15,6 +15,8 @@ import LeadFormDrawer from '../components/sales/LeadFormDrawer';
 import LeadKanbanBoard from '../components/sales/LeadKanbanBoard';
 import LeadListView from '../components/sales/LeadListView';
 import LeadStageConfirmModal from '../components/sales/LeadStageConfirmModal';
+import { createLead as createLeadRequest, updateLead as updateLeadRequest } from '../services/leadService';
+import { INITIAL_EMPLOYEES } from '../data/employeeManagementData';
 import {
   computePipelineMetrics,
   getEligibleSalesReps,
@@ -44,6 +46,8 @@ export default function SalesPipelinePage({
   onLeadsChange,
   onQueueOnboardingRequest,
   onNavigateClientOnboarding,
+  apiToken,
+  leadsLoadError = '',
 }) {
   const [viewMode, setViewMode] = useState('kanban'); // Kanban selected by default
 
@@ -66,7 +70,18 @@ export default function SalesPipelinePage({
   const [stageConfirm, setStageConfirm] = useState(null); // { lead, targetStage }
   const [feedback, setFeedback] = useState(null);
 
-  const reps = useMemo(() => getEligibleSalesReps(employees), [employees]);
+  const persistLead = async (lead, isNew = false) => {
+    if (!apiToken) return;
+    if (isNew) await createLeadRequest(apiToken, lead);
+    else await updateLeadRequest(apiToken, lead);
+  };
+
+  const salesEmployees = useMemo(() => {
+    const byId = new Map(INITIAL_EMPLOYEES.map((employee) => [employee.id, employee]));
+    employees.forEach((employee) => byId.set(employee.id, employee));
+    return [...byId.values()];
+  }, [employees]);
+  const reps = useMemo(() => getEligibleSalesReps(salesEmployees), [salesEmployees]);
   const metrics = useMemo(() => computePipelineMetrics(leads), [leads]);
 
   const hasActiveFilters =
@@ -150,27 +165,27 @@ export default function SalesPipelinePage({
     setPage(1);
   };
 
-  const handleSaveLead = (formData) => {
+  const handleSaveLead = async (formData) => {
     const timestamp = formatTimestampNow();
     if (editingLead) {
-      onLeadsChange((prev) =>
-        prev.map((l) =>
-          l.id === editingLead.id
-            ? {
-                ...l,
+      const current = leads.find((lead) => lead.id === editingLead.id);
+      const updated = current ? {
+                ...current,
                 ...formData,
                 timeline: [
-                  ...(l.timeline || []),
+                  ...(current.timeline || []),
                   {
                     id: `lt-${Date.now()}`,
                     text: `Lead details updated (${formData.assignedRepName}).`,
                     timestamp,
                   },
                 ],
-              }
-            : l,
-        ),
-      );
+              } : null;
+      if (!updated) return;
+      try {
+        await persistLead(updated);
+        onLeadsChange((prev) => prev.map((lead) => lead.id === updated.id ? updated : lead));
+      } catch (error) { setFeedback({ type: 'error', message: error.message }); return; }
       setFeedback({
         type: 'success',
         message: `${formData.companyName} updated successfully.`,
@@ -202,7 +217,10 @@ export default function SalesPipelinePage({
         ],
       };
 
-      onLeadsChange((prev) => [newLead, ...prev]);
+      try {
+        await persistLead(newLead, true);
+        onLeadsChange((prev) => [newLead, ...prev]);
+      } catch (error) { setFeedback({ type: 'error', message: error.message }); return; }
       setFeedback({
         type: 'success',
         message: `Lead ${newId} (${formData.companyName}) added to ${formData.stage}.`,
@@ -213,7 +231,7 @@ export default function SalesPipelinePage({
     setEditingLead(null);
   };
 
-  const handleRequestStageChange = (lead, targetStage) => {
+  const handleRequestStageChange = async (lead, targetStage) => {
     if (!lead || lead.stage === targetStage) return;
 
     if (targetStage === 'Converted' || targetStage === 'Lost') {
@@ -222,36 +240,35 @@ export default function SalesPipelinePage({
     }
 
     const timestamp = formatTimestampNow();
-    onLeadsChange((prev) =>
-      prev.map((item) =>
-        item.id === lead.id
-          ? {
-              ...item,
-              stage: targetStage,
-              timeline: [
-                ...(item.timeline || []),
+    const updated = {
+      ...lead,
+      stage: targetStage,
+      timeline: [
+                ...(lead.timeline || []),
                 {
                   id: `lt-${Date.now()}`,
-                  text: `Stage moved from ${item.stage} to ${targetStage}.`,
+                  text: `Stage moved from ${lead.stage} to ${targetStage}.`,
                   timestamp,
                 },
               ],
-            }
-          : item,
-      ),
-    );
+    };
+    try {
+      await persistLead(updated);
+      onLeadsChange((prev) => prev.map((item) => item.id === lead.id ? updated : item));
+    } catch (error) { setFeedback({ type: 'error', message: error.message }); return; }
     setFeedback({
       type: 'success',
       message: `${lead.companyName} moved to ${targetStage}.`,
     });
   };
 
-  const handleConfirmConvert = (leadId, queueOnboarding) => {
+  const handleConfirmConvert = async (leadId, queueOnboarding) => {
     const lead = leads.find((l) => l.id === leadId);
     if (!lead) return;
     const timestamp = formatTimestampNow();
 
     let onboardingNote = 'Marked Converted (ready for Client Onboarding).';
+    let onboardingRequestId = lead.onboardingRequestId || '';
     if (queueOnboarding) {
       const alreadyClient = clients.some(
         (c) =>
@@ -265,7 +282,11 @@ export default function SalesPipelinePage({
       );
 
       if (!alreadyClient && !alreadyQueued) {
-        onQueueOnboardingRequest(lead);
+        try {
+          const request = await onQueueOnboardingRequest(lead);
+          onboardingRequestId = request?.id || '';
+        }
+        catch (error) { setFeedback({ type: 'error', message: error.message }); return; }
         onboardingNote =
           'Converted and queued in Client Management → Onboarding Requests (awaiting Admin approval).';
       } else {
@@ -274,25 +295,24 @@ export default function SalesPipelinePage({
       }
     }
 
-    onLeadsChange((prev) =>
-      prev.map((item) =>
-        item.id === leadId
-          ? {
-              ...item,
+    const updated = {
+              ...lead,
               stage: 'Converted',
-              queuedForOnboarding: queueOnboarding || item.queuedForOnboarding,
+              queuedForOnboarding: queueOnboarding || lead.queuedForOnboarding,
+              onboardingRequestId,
               timeline: [
-                ...(item.timeline || []),
+                ...(lead.timeline || []),
                 {
                   id: `lt-${Date.now()}`,
                   text: `Marked Converted. ${onboardingNote}`,
                   timestamp,
                 },
               ],
-            }
-          : item,
-      ),
-    );
+            };
+    try {
+      await persistLead(updated);
+      onLeadsChange((prev) => prev.map((item) => item.id === leadId ? updated : item));
+    } catch (error) { setFeedback({ type: 'error', message: error.message }); return; }
 
     setStageConfirm(null);
     setFeedback({
@@ -301,30 +321,28 @@ export default function SalesPipelinePage({
     });
   };
 
-  const handleConfirmLost = (leadId, reason) => {
+  const handleConfirmLost = async (leadId, reason) => {
     const lead = leads.find((l) => l.id === leadId);
     if (!lead) return;
     const timestamp = formatTimestampNow();
 
-    onLeadsChange((prev) =>
-      prev.map((item) =>
-        item.id === leadId
-          ? {
-              ...item,
+    const updated = {
+              ...lead,
               stage: 'Lost',
-              lostReason: reason || item.lostReason,
+              lostReason: reason || lead.lostReason,
               timeline: [
-                ...(item.timeline || []),
+                ...(lead.timeline || []),
                 {
                   id: `lt-${Date.now()}`,
                   text: `Marked Lost${reason ? ` (${reason})` : ''}. History retained.`,
                   timestamp,
                 },
               ],
-            }
-          : item,
-      ),
-    );
+            };
+    try {
+      await persistLead(updated);
+      onLeadsChange((prev) => prev.map((item) => item.id === leadId ? updated : item));
+    } catch (error) { setFeedback({ type: 'error', message: error.message }); return; }
 
     setStageConfirm(null);
     setFeedback({
@@ -333,43 +351,40 @@ export default function SalesPipelinePage({
     });
   };
 
-  const handleScheduleFollowUp = (leadId, nextDate, nextNote) => {
+  const handleScheduleFollowUp = async (leadId, nextDate, nextNote) => {
     const lead = leads.find((l) => l.id === leadId);
     if (!lead) return;
     const timestamp = formatTimestampNow();
 
-    onLeadsChange((prev) =>
-      prev.map((item) =>
-        item.id === leadId
-          ? {
-              ...item,
+    const updated = {
+              ...lead,
               followUpDate: nextDate,
               followUpNote: nextNote,
               timeline: [
-                ...(item.timeline || []),
+                ...(lead.timeline || []),
                 {
                   id: `lt-${Date.now()}`,
                   text: `Follow-up scheduled for ${nextDate}${nextNote ? `: ${nextNote}` : ''}.`,
                   timestamp,
                 },
               ],
-            }
-          : item,
-      ),
-    );
+            };
+    try {
+      await persistLead(updated);
+      onLeadsChange((prev) => prev.map((item) => item.id === leadId ? updated : item));
+    } catch (error) { setFeedback({ type: 'error', message: error.message }); return; }
     setFeedback({
       type: 'success',
       message: `Follow-up scheduled for ${lead.companyName} on ${nextDate}.`,
     });
   };
 
-  const handleAddInternalNote = (leadId, noteText) => {
+  const handleAddInternalNote = async (leadId, noteText) => {
     const timestamp = formatTimestampNow();
-    onLeadsChange((prev) =>
-      prev.map((item) =>
-        item.id === leadId
-          ? {
-              ...item,
+    const lead = leads.find((item) => item.id === leadId);
+    if (!lead) return;
+    const updated = {
+              ...lead,
               communicationHistory: [
                 {
                   id: `cm-${Date.now()}`,
@@ -377,20 +392,21 @@ export default function SalesPipelinePage({
                   summary: noteText,
                   timestamp,
                 },
-                ...(item.communicationHistory || []),
+                ...(lead.communicationHistory || []),
               ],
               timeline: [
-                ...(item.timeline || []),
+                ...(lead.timeline || []),
                 {
                   id: `lt-${Date.now()}`,
                   text: `Internal note logged: "${noteText}"`,
                   timestamp,
                 },
               ],
-            }
-          : item,
-      ),
-    );
+            };
+    try {
+      await persistLead(updated);
+      onLeadsChange((prev) => prev.map((item) => item.id === leadId ? updated : item));
+    } catch (error) { setFeedback({ type: 'error', message: error.message }); return; }
     setFeedback({ type: 'success', message: 'Internal note logged.' });
   };
 
@@ -421,6 +437,7 @@ export default function SalesPipelinePage({
       </section>
 
       {/* Feedback Banner */}
+      {leadsLoadError && <div role="alert" className="rounded-[14px] border border-[#E6B8B8] bg-[#FBE4E4] px-4 py-3 text-[12px] text-[#8E2A2A]">Lead API error: {leadsLoadError}</div>}
       {feedback && (
         <div
           role={feedback.type === 'error' ? 'alert' : 'status'}
@@ -646,7 +663,7 @@ export default function SalesPipelinePage({
       {viewMode === 'kanban' ? (
         <LeadKanbanBoard
           leads={filteredAndSortedLeads}
-          employees={employees}
+          employees={salesEmployees}
           onSelectLead={(lead) => setSelectedLeadId(lead.id)}
           onEditLead={(lead) => {
             setEditingLead(lead);
@@ -677,7 +694,7 @@ export default function SalesPipelinePage({
         isOpen={isFormOpen}
         editingLead={editingLead}
         leads={leads}
-        employees={employees}
+        employees={salesEmployees}
         onClose={() => {
           setIsFormOpen(false);
           setEditingLead(null);
@@ -688,7 +705,7 @@ export default function SalesPipelinePage({
       {/* Lead Details Drawer */}
       <LeadDetailsDrawer
         lead={selectedLead}
-        employees={employees}
+        employees={salesEmployees}
         onClose={() => setSelectedLeadId(null)}
         onEdit={(lead) => {
           setSelectedLeadId(null);

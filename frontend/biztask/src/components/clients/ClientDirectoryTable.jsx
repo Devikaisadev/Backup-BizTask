@@ -22,6 +22,7 @@ export default function ClientDirectoryTable({
   onViewProfile,
   onEditClient,
   onRequestToggleStatus,
+  onDeleteClient,
   onClearFilters,
 }) {
   const [menuState, setMenuState] = useState(null); // { client, top, right }
@@ -249,6 +250,19 @@ export default function ClientDirectoryTable({
                 className="h-[34px] rounded-[24px] border border-[#E4E1E0] bg-[#F8F8F6] px-3 text-[12px] font-medium text-[#292929] disabled:opacity-45 disabled:cursor-not-allowed hover:border-[#292929] cursor-pointer"
               >
                 Prev
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = menuState.client;
+                  setMenuState(null);
+                  onDeleteClient(target);
+                }}
+                className="flex w-full items-center rounded-[10px] px-3 py-2 text-left text-[12px] font-medium text-[#8E2A2A] hover:bg-[#FBE4E4]/50 cursor-pointer"
+              >
+                Delete Client
               </button>
 
               {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => {

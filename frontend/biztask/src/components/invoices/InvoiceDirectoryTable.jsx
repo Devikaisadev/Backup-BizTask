@@ -21,6 +21,7 @@ export default function InvoiceDirectoryTable({
   onSelectInvoice,
   onPreviewInvoice,
   onEditDraft,
+  onDeleteDraft,
   onIssueDraft,
   onRecordPayment,
   onSendReminder,
@@ -183,6 +184,16 @@ export default function InvoiceDirectoryTable({
                                   className="flex w-full rounded-[8px] px-3 py-2 text-[12px] font-medium text-[#292929] hover:bg-[#F8F8F6] cursor-pointer"
                                 >
                                   Edit Draft
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    onDeleteDraft(inv);
+                                  }}
+                                  className="flex w-full rounded-[8px] px-3 py-2 text-[12px] font-medium text-[#8E2A2A] hover:bg-[#FBE4E4] cursor-pointer"
+                                >
+                                  Delete Draft
                                 </button>
                                 <button
                                   type="button"

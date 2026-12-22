@@ -217,7 +217,7 @@ function InvoiceFormDrawerContent({
               {editingInvoice ? `Edit Draft (${editingInvoice.invoiceNumber})` : 'Create Invoice'}
             </h2>
             <p className="text-[12px] text-[#666662]">
-              Invoice numbers are authoritatively assigned by backend billing sequences on issuance.
+              Invoice numbers are assigned by the backend when you save a draft or issue the invoice.
             </p>
           </div>
           <button
@@ -282,7 +282,7 @@ function InvoiceFormDrawerContent({
               <input
                 type="text"
                 readOnly
-                value={editingInvoice ? editingInvoice.invoiceNumber : 'Auto-assigned on backend issue'}
+                value={editingInvoice ? editingInvoice.invoiceNumber : 'Assigned when saved'}
                 className="h-[40px] w-full rounded-[12px] border border-[#E4E1E0] bg-[#F8F8F6] px-3 text-[12px] text-[#666662]"
               />
             </div>

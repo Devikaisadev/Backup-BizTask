@@ -5,19 +5,21 @@ import { IconClose, IconUpload } from '../icons/NavIcons';
 /**
  * Finance Report Export modal prepared for backend ExcelJS (.xlsx) and PDFKit (.pdf).
  */
-export default function FinanceExportModal({ isOpen, clients, onClose, onExportDemo }) {
+export default function FinanceExportModal({ isOpen, clients, onClose, onExport }) {
   if (!isOpen) return null;
   return (
-    <FinanceExportModalContent clients={clients} onClose={onClose} onExportDemo={onExportDemo} />
+    <FinanceExportModalContent clients={clients} onClose={onClose} onExport={onExport} />
   );
 }
 
-function FinanceExportModalContent({ clients, onClose, onExportDemo }) {
+function FinanceExportModalContent({ clients, onClose, onExport }) {
   const [startDate, setStartDate] = useState('2026-11-01');
   const [endDate, setEndDate] = useState(FINANCE_REFERENCE_TODAY);
   const [clientId, setClientId] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [format, setFormat] = useState('xlsx');
+  const [error, setError] = useState('');
+  const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
     const handleEsc = (e) => {
@@ -27,10 +29,17 @@ function FinanceExportModalContent({ clients, onClose, onExportDemo }) {
     return () => window.removeEventListener('keydown', handleEsc);
   }, [onClose]);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    onExportDemo({ startDate, endDate, clientId, statusFilter, format });
-    onClose();
+    if (!startDate || !endDate || endDate < startDate) { setError('Select a valid date range.'); return; }
+    setIsExporting(true);
+    setError('');
+    try {
+      await onExport({ startDate, endDate, clientId, statusFilter, format });
+      onClose();
+    } catch (exportError) {
+      setError(exportError.message || 'Failed to download the finance report.');
+    } finally { setIsExporting(false); }
   };
 
   return (
@@ -54,7 +63,7 @@ function FinanceExportModalContent({ clients, onClose, onExportDemo }) {
           <div>
             <h3 className="text-[16px] font-semibold text-[#292929]">Export Finance Report</h3>
             <p className="mt-0.5 text-[12px] text-[#666662]">
-              Prepared for backend ExcelJS (.xlsx) and PDFKit (.pdf) endpoints.
+              Export saved invoice and payment totals from Neon.
             </p>
           </div>
           <button
@@ -148,8 +157,10 @@ function FinanceExportModalContent({ clients, onClose, onExportDemo }) {
         </div>
 
         <p className="rounded-[10px] border border-[#E4E1E0] bg-[#F8F8F6] px-3 py-2 text-[11px] text-[#52524E]">
-          Demo Export Preview: Live ExcelJS / PDFKit files generate through backend endpoints.
+          The report includes invoices issued in the selected date range.
         </p>
+
+        {error && <p role="alert" className="text-[11px] text-[#8E2A2A]">{error}</p>}
 
         <div className="flex items-center justify-end gap-2">
           <button
@@ -161,10 +172,11 @@ function FinanceExportModalContent({ clients, onClose, onExportDemo }) {
           </button>
           <button
             type="submit"
+            disabled={isExporting}
             className="inline-flex h-[36px] items-center gap-1.5 rounded-[24px] bg-[#292929] px-5 text-[12px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
           >
             <IconUpload className="w-[13px] h-[13px] text-[#F5D66F]" />
-            <span>Prepare {format.toUpperCase()} Report</span>
+            <span>{isExporting ? 'Generating…' : `Download ${format.toUpperCase()} Report`}</span>
           </button>
         </div>
       </form>

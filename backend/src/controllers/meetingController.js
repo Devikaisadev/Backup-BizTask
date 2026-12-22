@@ -1,0 +1,268 @@
+import crypto from 'crypto';
+import pg from 'pg';
+import 'dotenv/config';
+import {
+  acquireMeetingLock,
+  getMeetingCache,
+  invalidateMeetingCache,
+  releaseMeetingLock,
+  removeMeetingReminder,
+  scheduleMeetingReminder,
+  setMeetingCache,
+} from '../services/meetingRedisService.js';
+
+const { Pool } = pg;
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+let initialized;
+const initializeMeetingTables = () => (initialized ||= pool.query(`
+  CREATE TABLE IF NOT EXISTS meetings (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    agenda TEXT NOT NULL DEFAULT '',
+    organizer_id TEXT NOT NULL,
+    organizer_name TEXT NOT NULL,
+    participant_ids TEXT[] NOT NULL DEFAULT '{}',
+    external_participants JSONB NOT NULL DEFAULT '[]'::jsonb,
+    meeting_date DATE NOT NULL,
+    start_time TIME NOT NULL,
+    end_time TIME NOT NULL,
+    meeting_type TEXT NOT NULL CHECK (meeting_type IN ('Internal', 'Employee', 'Client')),
+    mode TEXT NOT NULL CHECK (mode IN ('Online', 'In-person')),
+    meeting_link TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Scheduled' CHECK (status IN ('Scheduled', 'Rescheduled', 'Completed', 'Cancelled')),
+    notes TEXT NOT NULL DEFAULT '',
+    team_id TEXT,
+    team_name TEXT NOT NULL DEFAULT '',
+    client_id TEXT,
+    client_name TEXT NOT NULL DEFAULT '',
+    project_id TEXT,
+    project_name TEXT NOT NULL DEFAULT '',
+    reminder TEXT NOT NULL DEFAULT 'No reminder',
+    action_items JSONB NOT NULL DEFAULT '[]'::jsonb,
+    cancellation_reason TEXT NOT NULL DEFAULT '',
+    activity_history JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (end_time > start_time)
+  );
+  CREATE INDEX IF NOT EXISTS meetings_date_status_idx ON meetings (meeting_date, status);
+`));
+
+const mapMeeting = (row) => ({
+  id: row.id, title: row.title, description: row.description, agenda: row.agenda,
+  organizerId: row.organizer_id, organizerName: row.organizer_name,
+  participantIds: row.participant_ids || [], externalParticipants: row.external_participants || [],
+  date: row.meeting_date instanceof Date ? row.meeting_date.toISOString().slice(0, 10) : String(row.meeting_date).slice(0, 10),
+  startTime: String(row.start_time).slice(0, 5), endTime: String(row.end_time).slice(0, 5),
+  type: row.meeting_type, mode: row.mode, meetingLink: row.meeting_link, location: row.location,
+  status: row.status, notes: row.notes, teamId: row.team_id || '', teamName: row.team_name,
+  clientId: row.client_id, clientName: row.client_name, projectId: row.project_id, projectName: row.project_name,
+  reminder: row.reminder, actionItems: row.action_items || [], cancellationReason: row.cancellation_reason,
+  activityHistory: row.activity_history || [], createdAt: row.created_at, updatedAt: row.updated_at,
+});
+
+const validMeeting = (meeting) => Boolean(
+  meeting && String(meeting.title || '').trim() && String(meeting.agenda || '').trim() &&
+  String(meeting.organizerId || '').trim() && String(meeting.organizerName || '').trim() &&
+  /^\d{4}-\d{2}-\d{2}$/.test(meeting.date || '') &&
+  /^([01]\d|2[0-3]):[0-5]\d$/.test(meeting.startTime || '') &&
+  /^([01]\d|2[0-3]):[0-5]\d$/.test(meeting.endTime || '') && meeting.endTime > meeting.startTime &&
+  ['Internal', 'Employee', 'Client'].includes(meeting.type) && ['Online', 'In-person'].includes(meeting.mode) &&
+  Array.isArray(meeting.participantIds) && meeting.participantIds.length > 0 &&
+  new Set(meeting.participantIds).size === meeting.participantIds.length &&
+  ['Scheduled', 'Rescheduled', 'Completed', 'Cancelled'].includes(meeting.status || 'Scheduled') &&
+  (meeting.mode !== 'Online' || /^https?:\/\//i.test(meeting.meetingLink || '')) &&
+  (meeting.mode !== 'In-person' || String(meeting.location || '').trim()) &&
+  (meeting.type !== 'Client' || meeting.clientId),
+);
+
+const insertValues = (m) => [
+  m.id, m.title.trim(), m.description || m.agenda, m.agenda, m.organizerId, m.organizerName,
+  m.participantIds, JSON.stringify(m.externalParticipants || []), m.date, m.startTime, m.endTime,
+  m.type, m.mode, m.meetingLink || '', m.location || '', m.status || 'Scheduled', m.notes || '',
+  m.teamId || null, m.teamName || '', m.clientId || null, m.clientName || '', m.projectId || null,
+  m.projectName || '', m.reminder || 'No reminder', JSON.stringify(m.actionItems || []),
+  m.cancellationReason || '', JSON.stringify(m.activityHistory || []),
+];
+const RETURNING = 'RETURNING *';
+const UPSERT_SQL = `INSERT INTO meetings (id,title,description,agenda,organizer_id,organizer_name,participant_ids,external_participants,meeting_date,start_time,end_time,meeting_type,mode,meeting_link,location,status,notes,team_id,team_name,client_id,client_name,project_id,project_name,reminder,action_items,cancellation_reason,activity_history)
+VALUES (${Array.from({ length: 27 }, (_, index) => `$${index + 1}`).join(',')})
+ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title, description=EXCLUDED.description, agenda=EXCLUDED.agenda,
+organizer_id=EXCLUDED.organizer_id, organizer_name=EXCLUDED.organizer_name, participant_ids=EXCLUDED.participant_ids,
+external_participants=EXCLUDED.external_participants, meeting_date=EXCLUDED.meeting_date, start_time=EXCLUDED.start_time,
+end_time=EXCLUDED.end_time, meeting_type=EXCLUDED.meeting_type, mode=EXCLUDED.mode, meeting_link=EXCLUDED.meeting_link,
+location=EXCLUDED.location, status=EXCLUDED.status, notes=EXCLUDED.notes, team_id=EXCLUDED.team_id, team_name=EXCLUDED.team_name,
+client_id=EXCLUDED.client_id, client_name=EXCLUDED.client_name, project_id=EXCLUDED.project_id, project_name=EXCLUDED.project_name,
+reminder=EXCLUDED.reminder, action_items=EXCLUDED.action_items, cancellation_reason=EXCLUDED.cancellation_reason,
+activity_history=EXCLUDED.activity_history, updated_at=NOW() ${RETURNING}`;
+const INSERT_SQL = UPSERT_SQL.slice(0, UPSERT_SQL.indexOf('\nON CONFLICT')) + ` ${RETURNING}`;
+
+const checkConflicts = async (db, meeting, ignoredId) => {
+  if (meeting.status === 'Cancelled' || meeting.status === 'Completed') return;
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [meeting.date]);
+  const result = await db.query(`
+    SELECT id, title, start_time, end_time FROM meetings
+    WHERE meeting_date=$1 AND id<>$2 AND status IN ('Scheduled','Rescheduled')
+      AND participant_ids && $3::text[] AND start_time < $5::time AND end_time > $4::time
+    LIMIT 10
+  `, [meeting.date, ignoredId || '', meeting.participantIds, meeting.startTime, meeting.endTime]);
+  if (result.rows.length) {
+    const error = new Error(`Scheduling conflict with ${result.rows.map((row) => row.title).join(', ')}.`);
+    error.status = 409;
+    throw error;
+  }
+};
+
+const writeMeeting = async (meeting, ignoreId = '', isCreate = false) => {
+  const lockValue = crypto.randomUUID();
+  const lockDate = meeting.date;
+  const acquired = await acquireMeetingLock(lockDate, lockValue);
+  if (!acquired) { const error = new Error('Another meeting is being scheduled for this date. Please retry.'); error.status = 409; throw error; }
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await checkConflicts(db, meeting, ignoreId);
+    const result = await db.query(isCreate ? INSERT_SQL : UPSERT_SQL, insertValues(meeting));
+    await db.query('COMMIT');
+    const saved = mapMeeting(result.rows[0]);
+    await invalidateMeetingCache();
+    await scheduleMeetingReminder(saved);
+    return saved;
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  } finally { db.release(); await releaseMeetingLock(lockDate, lockValue); }
+};
+
+export const getMeetings = async (_req, res) => {
+  try {
+    await initializeMeetingTables();
+    const cached = await getMeetingCache('all');
+    if (cached) return res.json({ success: true, meetings: cached });
+    const result = await pool.query('SELECT * FROM meetings ORDER BY meeting_date, start_time');
+    const meetings = result.rows.map(mapMeeting);
+    await setMeetingCache('all', meetings);
+    return res.json({ success: true, meetings });
+  } catch (error) {
+    console.error('Get meetings error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load meetings.' });
+  }
+};
+
+export const getMeeting = async (req, res) => {
+  try {
+    await initializeMeetingTables();
+    const cached = await getMeetingCache(`id:${req.params.id}`);
+    if (cached) return res.json({ success: true, meeting: cached });
+    const result = await pool.query('SELECT * FROM meetings WHERE id=$1', [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    const meeting = mapMeeting(result.rows[0]);
+    await setMeetingCache(`id:${req.params.id}`, meeting);
+    return res.json({ success: true, meeting });
+  } catch (error) {
+    console.error('Get meeting error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load meeting.' });
+  }
+};
+
+export const getMeetingDashboardMetrics = async (_req, res) => {
+  try {
+    await initializeMeetingTables();
+    const cached = await getMeetingCache('dashboard');
+    if (cached) return res.json({ success: true, metrics: cached });
+    const result = await pool.query(`
+      SELECT COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE status IN ('Scheduled','Rescheduled') AND meeting_date >= CURRENT_DATE)::int AS upcoming,
+        COUNT(*) FILTER (WHERE status='Completed')::int AS completed,
+        COUNT(*) FILTER (WHERE status='Cancelled')::int AS cancelled
+      FROM meetings
+    `);
+    const metrics = result.rows[0];
+    await setMeetingCache('dashboard', metrics);
+    return res.json({ success: true, metrics });
+  } catch (error) {
+    console.error('Meeting dashboard metrics error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load meeting dashboard metrics.' });
+  }
+};
+
+export const createMeeting = async (req, res) => {
+  const meeting = { ...req.body, status: 'Scheduled' };
+  if (!meeting.id) meeting.id = `MTG-${crypto.randomUUID()}`;
+  if (!validMeeting(meeting)) return res.status(400).json({ success: false, message: 'Meeting details are invalid.' });
+  try {
+    await initializeMeetingTables();
+    const saved = await writeMeeting(meeting, '', true);
+    return res.status(201).json({ success: true, meeting: saved });
+  } catch (error) {
+    console.error('Create meeting error:', error);
+    if (error.code === '23505') return res.status(409).json({ success: false, message: 'Meeting id already exists.' });
+    return res.status(error.status || 500).json({ success: false, message: error.message || 'Failed to create meeting.' });
+  }
+};
+
+export const updateMeeting = async (req, res) => {
+  const meeting = { ...req.body, id: req.params.id };
+  if (!validMeeting(meeting)) return res.status(400).json({ success: false, message: 'Meeting details are invalid.' });
+  try {
+    await initializeMeetingTables();
+    const saved = await writeMeeting(meeting, meeting.id);
+    return res.json({ success: true, meeting: saved });
+  } catch (error) {
+    console.error('Update meeting error:', error);
+    return res.status(error.status || 500).json({ success: false, message: error.message || 'Failed to update meeting.' });
+  }
+};
+
+export const deleteMeeting = async (req, res) => {
+  try {
+    await initializeMeetingTables();
+    const result = await pool.query('DELETE FROM meetings WHERE id=$1 RETURNING id', [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    await removeMeetingReminder(req.params.id);
+    await invalidateMeetingCache();
+    return res.json({ success: true, message: 'Meeting deleted.' });
+  } catch (error) {
+    console.error('Delete meeting error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to delete meeting.' });
+  }
+};
+
+export const updateMeetingStatus = async (req, res) => {
+  const status = String(req.body?.status || '');
+  if (!['Scheduled', 'Rescheduled', 'Completed', 'Cancelled'].includes(status)) return res.status(400).json({ success: false, message: 'Invalid meeting status.' });
+  try {
+    await initializeMeetingTables();
+    const existing = await pool.query('SELECT * FROM meetings WHERE id=$1', [req.params.id]);
+    if (!existing.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    const next = { ...mapMeeting(existing.rows[0]), status };
+    const meeting = await writeMeeting(next, next.id);
+    return res.json({ success: true, meeting });
+  } catch (error) {
+    console.error('Update meeting status error:', error);
+    return res.status(error.status || 500).json({ success: false, message: error.message || 'Failed to update meeting status.' });
+  }
+};
+
+export const updateMeetingParticipants = async (req, res) => {
+  const action = req.body?.action;
+  const participantIds = Array.isArray(req.body?.participantIds) ? req.body.participantIds.map(String) : [];
+  if (!['add', 'remove'].includes(action) || !participantIds.length) return res.status(400).json({ success: false, message: 'Specify add/remove and participantIds.' });
+  try {
+    await initializeMeetingTables();
+    const result = await pool.query('SELECT * FROM meetings WHERE id=$1', [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    const meeting = mapMeeting(result.rows[0]);
+    meeting.participantIds = action === 'add'
+      ? [...new Set([...meeting.participantIds, ...participantIds])]
+      : meeting.participantIds.filter((id) => !participantIds.includes(id));
+    if (!meeting.participantIds.length) return res.status(400).json({ success: false, message: 'A meeting must have at least one participant.' });
+    const saved = await writeMeeting(meeting, meeting.id);
+    return res.json({ success: true, meeting: saved });
+  } catch (error) {
+    console.error('Update meeting participants error:', error);
+    return res.status(error.status || 500).json({ success: false, message: error.message || 'Failed to update participants.' });
+  }
+};

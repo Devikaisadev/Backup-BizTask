@@ -4,6 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
     "test": "echo \"Error: no test specified\" && exit 1",
     "contract:emit": "prisma contract emit"
   },
@@ -19,15 +21,17 @@
     "@prisma/orm-toolchain": "8.0.0-rc.29",
     "@types/pg": "^8.23.1",
     "bcryptjs": "^3.0.3",
+    "cassandra-driver": "^4.10.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
     "jsonwebtoken": "^9.0.3",
+    "pdfkit": "^0.21.0",
     "pg": "^8.23.1",
-    "temporal-polyfill": "^1.0.9",
-    "exceljs": "^4.4.0",
-    "pdfkit": "^0.21.0"
+    "redis": "^6.4.0",
+    "temporal-polyfill": "^1.0.9"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

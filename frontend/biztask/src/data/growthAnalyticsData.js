@@ -164,6 +164,7 @@ export function computeBusinessGrowthKpis({
   clients = [],
   leads = [],
   tasks = [],
+  projects = CLIENT_PROJECTS_MOCK,
   rangeId = 'month',
   customStart = '',
   customEnd = '',
@@ -235,15 +236,16 @@ export function computeBusinessGrowthKpis({
       : 0;
 
   // 6. Project Completion Rate
-  const totalProjects = CLIENT_PROJECTS_MOCK.length;
+  const projectRecords = Array.isArray(projects) ? projects : CLIENT_PROJECTS_MOCK;
+  const totalProjects = projectRecords.length;
   const avgProjectProgress =
     totalProjects > 0
       ? Math.round(
-          (CLIENT_PROJECTS_MOCK.reduce((sum, p) => sum + (p.progress || 0), 0) / totalProjects) *
+          (projectRecords.reduce((sum, p) => sum + (Number(p.progress) || 0), 0) / totalProjects) *
             10,
         ) / 10
       : 0;
-  const completedProjects = CLIENT_PROJECTS_MOCK.filter((p) => p.status === 'Completed').length;
+  const completedProjects = projectRecords.filter((p) => p.status === 'Completed' || (Number(p.progress) >= 100 && Number(p.taskCount) > 0)).length;
 
   // 7. Outstanding Invoice Balances
   const financeKpis = computeFinanceKpis(invoices, GROWTH_REFERENCE_TODAY);

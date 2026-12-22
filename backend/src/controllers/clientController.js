@@ -1,0 +1,72 @@
+import pg from 'pg';
+import 'dotenv/config';
+
+const { Pool } = pg;
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+let initialized;
+const init = () => (initialized ||= pool.query(`
+  CREATE TABLE IF NOT EXISTS client_management_records (
+    id TEXT PRIMARY KEY,
+    record_type TEXT NOT NULL CHECK (record_type IN ('client', 'onboarding')),
+    payload JSONB NOT NULL,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )
+`));
+const validEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+export const listClientRecords = async (_req, res) => {
+  try {
+    await init();
+    const result = await pool.query('SELECT id, record_type, payload, deleted FROM client_management_records');
+    return res.json({ success: true, records: result.rows.map((row) => ({ id: row.id, type: row.record_type, payload: row.payload, deleted: row.deleted })) });
+  } catch (error) {
+    console.error('List client records error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load client records.' });
+  }
+};
+
+export const saveClientRecord = async (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const type = req.body?.type;
+  const payload = req.body?.payload;
+  if (!id || !['client', 'onboarding'].includes(type) || !payload || payload.id !== id) {
+    return res.status(400).json({ success: false, message: 'A matching record id, type, and payload are required.' });
+  }
+  if (type === 'client' && (!String(payload.companyName || '').trim() || !validEmail(String(payload.email || '').trim()))) {
+    return res.status(400).json({ success: false, message: 'Client company name and valid email are required.' });
+  }
+  if (type === 'onboarding' && !['Pending', 'Approved', 'Rejected'].includes(payload.approvalStatus)) {
+    return res.status(400).json({ success: false, message: 'Invalid onboarding approval status.' });
+  }
+  try {
+    await init();
+    const result = await pool.query(`
+      INSERT INTO client_management_records (id, record_type, payload, deleted)
+      VALUES ($1, $2, $3::jsonb, FALSE)
+      ON CONFLICT (id) DO UPDATE SET record_type = EXCLUDED.record_type, payload = EXCLUDED.payload, deleted = FALSE, updated_at = NOW()
+      RETURNING id, record_type, payload
+    `, [id, type, JSON.stringify(payload)]);
+    return res.json({ success: true, record: { id, type: result.rows[0].record_type, payload: result.rows[0].payload } });
+  } catch (error) {
+    console.error('Save client record error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to save client record.' });
+  }
+};
+
+export const deleteClientRecord = async (req, res) => {
+  const id = String(req.params.id || '').trim();
+  if (!id) return res.status(400).json({ success: false, message: 'Record id is required.' });
+  try {
+    await init();
+    await pool.query(`
+      INSERT INTO client_management_records (id, record_type, payload, deleted)
+      VALUES ($1, 'client', jsonb_build_object('id', $1::text), TRUE)
+      ON CONFLICT (id) DO UPDATE SET deleted = TRUE, updated_at = NOW()
+    `, [id]);
+    return res.json({ success: true, message: 'Client deleted.' });
+  } catch (error) {
+    console.error('Delete client error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to delete client.' });
+  }
+};

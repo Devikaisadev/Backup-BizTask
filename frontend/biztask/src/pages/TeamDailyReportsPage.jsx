@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import KpiCard from '../components/dashboard/KpiCard';
 import {
   IconAttendance,
@@ -12,6 +12,7 @@ import {
 import DailyReportDetailsDrawer from '../components/reviews/DailyReportDetailsDrawer';
 import DailyReportsView from '../components/reviews/DailyReportsView';
 import { ATTENDANCE_REFERENCE_TODAY } from '../data/attendanceData';
+import { fetchDailyReportReviews, saveDailyReportReview } from '../services/reviewReportService';
 import {
   buildDailyWorkReports,
   DAILY_REPORT_STATUSES,
@@ -46,6 +47,7 @@ export default function TeamDailyReportsPage({
   reportReviewsMap = {},
   onSaveReportReview,
   onLogActivity,
+  apiToken = '',
 }) {
   const leadEmployeeId = user?.linkedEmployeeId || 'EMP-1011';
   const userTeamId = user?.teamId;
@@ -59,6 +61,20 @@ export default function TeamDailyReportsPage({
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [selectedReportId, setSelectedReportId] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [loadedReviewMap, setLoadedReviewMap] = useState({});
+  const effectiveReviewMap = { ...reportReviewsMap, ...loadedReviewMap };
+
+  useEffect(() => {
+    if (!apiToken) return undefined;
+    let cancelled = false;
+    fetchDailyReportReviews(apiToken).then((reviews) => {
+      if (cancelled) return;
+      setLoadedReviewMap(Object.fromEntries(reviews.map((review) => [review.reportId, { reviewed: true, note: review.note }])));
+    }).catch((error) => {
+      if (!cancelled) setNotice(`Review & Report API error: ${error.message}`);
+    });
+    return () => { cancelled = true; };
+  }, [apiToken]);
 
   const ledTeams = useMemo(() => {
     const owned = teams.filter((t) => t.teamLeadId === leadEmployeeId);
@@ -148,9 +164,23 @@ export default function TeamDailyReportsPage({
     setReportDate(ATTENDANCE_REFERENCE_TODAY);
   };
 
-  const handleSaveReviewNote = (reportId, noteText) => {
-    onSaveReportReview?.(reportId, noteText);
+  const handleSaveReviewNote = async (reportId, noteText) => {
     const target = scopedReports.find((r) => r.id === reportId);
+    try {
+      if (apiToken && target) {
+        await saveDailyReportReview(apiToken, reportId, {
+          employeeId: target.employeeId,
+          reportDate: target.reportDate,
+          reviewerName: leadName,
+          note: noteText,
+        });
+      }
+      onSaveReportReview?.(reportId, noteText);
+      setLoadedReviewMap((prev) => ({ ...prev, [reportId]: { reviewed: true, note: noteText } }));
+    } catch (error) {
+      setNotice(`Review & Report API error: ${error.message}`);
+      return;
+    }
     onLogActivity?.({
       module: 'Reviews & Reports',
       moduleRouteId: 'daily-reports',
@@ -369,14 +399,14 @@ export default function TeamDailyReportsPage({
         reports={filteredReports}
         onSelectReport={(rep) => setSelectedReportId(rep.id)}
         showReviewStatus
-        reviewMetaMap={reportReviewsMap}
+        reviewMetaMap={effectiveReviewMap}
         actionLabel="Review Report"
       />
 
       {/* Review Drawer */}
       <DailyReportDetailsDrawer
         report={selectedReport}
-        savedLeadNote={selectedReport ? reportReviewsMap[selectedReport.id]?.note || '' : ''}
+        savedLeadNote={selectedReport ? effectiveReviewMap[selectedReport.id]?.note || '' : ''}
         onSaveLeadNote={handleSaveReviewNote}
         onClose={() => setSelectedReportId(null)}
       />
