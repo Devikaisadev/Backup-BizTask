@@ -3,6 +3,7 @@ import pool from '../config/postgres.js';
 import { recordActivity } from '../services/activityLogService.js';
 import { awardPerformancePoints } from '../services/performanceService.js';
 import { getTemporarySelfie, saveTemporarySelfie } from '../services/selfieStorageService.js';
+import { emitDomainEvent, SOCKET_EVENTS } from '../services/socketService.js';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 
@@ -420,10 +421,33 @@ export const checkIn = async (req, res) => {
       description: `Checked in (${status}) at ${serverTime}.`,
     });
 
+    const createdRecord = mapAttendanceRow(insertRes.rows[0]);
+    emitDomainEvent({
+      eventType: SOCKET_EVENTS.ATTENDANCE_CHECKED_IN,
+      entityId: createdRecord.id,
+      actorUserId: ctx.userId,
+      rooms: [
+        'org:management',
+        'role:team_lead',
+        `user:${ctx.userId}`,
+        `employee:${ctx.employeeCode}`,
+        ...(ctx.teamId ? [`team:${ctx.teamId}`] : []),
+      ],
+      scope: { employeeId: ctx.employeeCode, date: serverDate, teamId: ctx.teamId || null },
+      summary: { employeeId: ctx.employeeCode, status: createdRecord.status, checkIn: createdRecord.checkIn },
+    });
+    emitDomainEvent({
+      eventType: SOCKET_EVENTS.PERFORMANCE_UPDATED,
+      entityId: ctx.employeeCode,
+      actorUserId: ctx.userId,
+      rooms: ['org:authenticated'],
+      summary: { reason: 'attendance' },
+    });
+
     return res.status(201).json({
       success: true,
       message: `Check-in recorded at ${serverTime} (${status}).`,
-      record: mapAttendanceRow(insertRes.rows[0]),
+      record: createdRecord,
       selfieStorage: {
         expiresAt: selfie.expiresAt,
         cassandraTtlEnabled: selfie.storedInCassandra,
@@ -500,10 +524,26 @@ export const checkOut = async (req, res) => {
       description: `Checked out at ${serverTime}.`,
     });
 
+    const updatedRecord = mapAttendanceRow(updatedRes.rows[0]);
+    emitDomainEvent({
+      eventType: SOCKET_EVENTS.ATTENDANCE_CHECKED_OUT,
+      entityId: updatedRecord.id,
+      actorUserId: ctx.userId,
+      rooms: [
+        'org:management',
+        'role:team_lead',
+        `user:${ctx.userId}`,
+        `employee:${ctx.employeeCode}`,
+        ...(ctx.teamId ? [`team:${ctx.teamId}`] : []),
+      ],
+      scope: { employeeId: ctx.employeeCode, date: serverDate, teamId: ctx.teamId || null },
+      summary: { employeeId: ctx.employeeCode, checkOut: updatedRecord.checkOut },
+    });
+
     return res.json({
       success: true,
       message: `Checked out at ${serverTime}.`,
-      record: mapAttendanceRow(updatedRes.rows[0]),
+      record: updatedRecord,
     });
   } catch (error) {
     console.error('Check-out error:', error);
@@ -708,10 +748,26 @@ export const createLeaveRequest = async (req, res) => {
       ],
     );
 
+    const createdLeave = mapLeaveRow(result.rows[0]);
+    emitDomainEvent({
+      eventType: SOCKET_EVENTS.LEAVE_REQUESTED,
+      entityId: createdLeave.id,
+      actorUserId: ctx.userId,
+      rooms: [
+        'org:management',
+        'role:team_lead',
+        `user:${ctx.userId}`,
+        `employee:${ctx.employeeCode}`,
+        ...(ctx.teamId ? [`team:${ctx.teamId}`] : []),
+      ],
+      scope: { employeeId: ctx.employeeCode, teamId: ctx.teamId || null },
+      summary: { id: createdLeave.id, type: createdLeave.type, status: createdLeave.status },
+    });
+
     return res.status(201).json({
       success: true,
       message: `${type} request submitted.`,
-      request: mapLeaveRow(result.rows[0]),
+      request: createdLeave,
     });
   } catch (error) {
     console.error('Create leave request error:', error);
@@ -800,9 +856,23 @@ export const updateLeaveRequestStatus = async (req, res) => {
       client.release();
     }
 
+    const updatedLeave = mapLeaveRow(result.rows[0]);
+    emitDomainEvent({
+      eventType: status === 'Approved' ? SOCKET_EVENTS.LEAVE_APPROVED : SOCKET_EVENTS.LEAVE_REJECTED,
+      entityId: updatedLeave.id,
+      actorUserId: req.user?.id,
+      rooms: [
+        'org:management',
+        'role:team_lead',
+        `employee:${updatedLeave.employeeId}`,
+      ],
+      scope: { employeeId: updatedLeave.employeeId },
+      summary: { id: updatedLeave.id, status: updatedLeave.status },
+    });
+
     return res.json({
       success: true,
-      request: mapLeaveRow(result.rows[0]),
+      request: updatedLeave,
     });
   } catch (error) {
     console.error('Update leave request error:', error);
