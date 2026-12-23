@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import pool from '../config/postgres.js';
 import { recordActivity } from '../services/activityLogService.js';
 import { awardPerformancePoints } from '../services/performanceService.js';
-import { saveTemporarySelfie } from '../services/selfieStorageService.js';
+import { getTemporarySelfie, saveTemporarySelfie } from '../services/selfieStorageService.js';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 
@@ -199,38 +199,61 @@ const resolveEmployeeContext = async (userId) => {
   };
 };
 
-const mapAttendanceRow = (row) => ({
-  id: row.id,
-  employeeId: row.employee_code,
-  date: toDateOnly(row.attendance_date),
-  workMode: row.work_mode,
-  status: row.status,
-  checkIn: row.check_in_time || null,
-  checkOut: row.check_out_time || null,
-  checkInAt: row.check_in_at ? new Date(row.check_in_at).toISOString() : null,
-  checkOutAt: row.check_out_at ? new Date(row.check_out_at).toISOString() : null,
-  gps:
-    row.gps_lat != null && row.gps_lng != null
-      ? {
-          lat: row.gps_lat,
-          lng: row.gps_lng,
-          accuracy: row.gps_accuracy,
-          distanceMeters: row.distance_meters,
-          geofenceVerified: row.geofence_verified,
-        }
-      : null,
-  networkVerified: row.network_verified,
-  networkNote: row.network_note || '',
-  photoVerified: Boolean(row.selfie_id),
-  selfieId: row.selfie_id || null,
-  selfieExpiresAt: row.selfie_expires_at ? new Date(row.selfie_expires_at).toISOString() : null,
-  reportStatus: row.report_submitted ? 'Submitted' : 'Pending',
-  workingHours: row.check_in_at && row.check_out_at
-    ? Math.max(0, Math.round((new Date(row.check_out_at) - new Date(row.check_in_at)) / 36000) / 100)
-    : null,
-  notes: row.notes || '',
-  source: 'backend',
-});
+const mapAttendanceRow = (row) => {
+  const hasSelfie = Boolean(row.selfie_id);
+  const expiresMs = row.selfie_expires_at ? new Date(row.selfie_expires_at).getTime() : 0;
+  const isExpired = hasSelfie && expiresMs > 0 && expiresMs <= Date.now();
+  const photoStatus = !hasSelfie ? 'none' : isExpired ? 'expired' : 'available';
+  const photoNote = !hasSelfie
+    ? 'No check-in photo captured.'
+    : isExpired
+      ? 'Check-in selfie automatically expired after 24 hours.'
+      : 'Selfie retained for 24 hours from check-in.';
+
+  const gpsZone =
+    row.work_mode === 'WFH'
+      ? `Remote WFH${row.gps_accuracy != null ? ` (±${Math.round(row.gps_accuracy)}m)` : ''}`
+      : row.distance_meters != null
+        ? `Office Geofence (${Math.round(row.distance_meters)}m)`
+        : row.notes || 'Office Check-In';
+
+  return {
+    id: row.id,
+    employeeId: row.employee_code,
+    date: toDateOnly(row.attendance_date),
+    workMode: row.work_mode,
+    status: row.status,
+    checkIn: row.check_in_time || null,
+    checkOut: row.check_out_time || null,
+    checkInAt: row.check_in_at ? new Date(row.check_in_at).toISOString() : null,
+    checkOutAt: row.check_out_at ? new Date(row.check_out_at).toISOString() : null,
+    gps:
+      row.gps_lat != null && row.gps_lng != null
+        ? {
+            lat: row.gps_lat,
+            lng: row.gps_lng,
+            accuracy: row.gps_accuracy,
+            distanceMeters: row.distance_meters,
+            geofenceVerified: row.geofence_verified,
+          }
+        : null,
+    gpsZone,
+    networkVerified: row.network_verified,
+    networkNote: row.network_note || '',
+    photoVerified: photoStatus === 'available',
+    photoStatus,
+    photoNote,
+    selfieId: row.selfie_id || null,
+    selfieExpiresAt: row.selfie_expires_at ? new Date(row.selfie_expires_at).toISOString() : null,
+    reportStatus: row.report_submitted ? 'Submitted' : 'Pending',
+    workingHours:
+      row.check_in_at && row.check_out_at
+        ? Math.max(0, Math.round((new Date(row.check_out_at) - new Date(row.check_in_at)) / 36000) / 100)
+        : null,
+    notes: row.notes || '',
+    source: 'backend',
+  };
+};
 
 const mapLeaveRow = (row) => ({
   id: row.request_code,
@@ -485,6 +508,80 @@ export const checkOut = async (req, res) => {
   } catch (error) {
     console.error('Check-out error:', error);
     return res.status(500).json({ success: false, message: 'Check-out failed.' });
+  }
+};
+
+export const getAttendanceSelfie = async (req, res) => {
+  try {
+    await initializeAttendanceTables();
+    const selfieId = String(req.params.selfieId || '').trim();
+    if (!selfieId) {
+      return res.status(400).json({ success: false, message: 'Selfie ID is required.' });
+    }
+
+    const recRes = await pool.query(
+      `SELECT a.employee_code, a.user_id, a.selfie_expires_at,
+              e.reporting_manager_id, e.team_id, e.role AS emp_role
+       FROM attendance_records a
+       LEFT JOIN employees e ON e.employee_code = a.employee_code
+       WHERE a.selfie_id = $1
+       LIMIT 1`,
+      [selfieId],
+    );
+
+    if (recRes.rowCount === 0) {
+      return res.status(404).json({ success: false, expired: true, message: 'Attendance selfie not found.' });
+    }
+
+    const target = recRes.rows[0];
+    const role = req.user?.role;
+
+    if (role === 'employee') {
+      const ctx = await resolveEmployeeContext(req.user.id);
+      if (target.user_id !== req.user.id && target.employee_code !== ctx?.employeeCode) {
+        return res.status(403).json({ success: false, message: 'You can only view your own attendance photos.' });
+      }
+    } else if (role === 'team_lead') {
+      const leadRes = await pool.query(
+        `SELECT employee_code, team_id FROM employees WHERE user_id = $1 LIMIT 1`,
+        [req.user.id],
+      );
+      const lead = leadRes.rows[0];
+      const isSelf = target.user_id === req.user.id || target.employee_code === lead?.employee_code;
+      const isReport =
+        lead &&
+        (target.reporting_manager_id === lead.employee_code ||
+          (lead.team_id && target.team_id === lead.team_id));
+      if (!isSelf && !isReport) {
+        return res.status(403).json({ success: false, message: 'Team leads can only view selfies for their team members.' });
+      }
+    } else if (role === 'admin') {
+      if (target.emp_role === 'Super Admin') {
+        return res.status(403).json({ success: false, message: 'Access denied for Super Admin attendance photo.' });
+      }
+    } else if (role !== 'super_admin') {
+      return res.status(403).json({ success: false, message: 'Not authorized to view attendance photos.' });
+    }
+
+    const selfie = await getTemporarySelfie(selfieId);
+    if (selfie.expired || !selfie.buffer) {
+      return res.status(410).json({
+        success: false,
+        expired: true,
+        message: 'Check-in selfie has expired after 24 hours.',
+      });
+    }
+
+    return res.json({
+      success: true,
+      selfieId,
+      mimeType: selfie.mimeType,
+      expiresAt: selfie.expiresAt,
+      dataUrl: `data:${selfie.mimeType};base64,${selfie.buffer.toString('base64')}`,
+    });
+  } catch (error) {
+    console.error('Get attendance selfie error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load attendance selfie.' });
   }
 };
 
