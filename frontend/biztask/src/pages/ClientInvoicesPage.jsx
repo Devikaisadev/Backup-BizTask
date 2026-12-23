@@ -28,7 +28,7 @@ export default function ClientInvoicesPage({
   invoices = [],
   apiToken = '',
 }) {
-  const clientId = user?.clientId || 'cli-1';
+  const clientId = user?.clientId || '';
   const companyName = user?.companyName || 'Northstar Retail';
 
   const [statusFilter, setStatusFilter] = useState('all');

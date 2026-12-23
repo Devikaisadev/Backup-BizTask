@@ -13,12 +13,9 @@ import {
 } from '../components/icons/NavIcons';
 import DailyReportDetailsDrawer from '../components/reviews/DailyReportDetailsDrawer';
 import {
-  ATTENDANCE_REFERENCE_TODAY,
   formatAttendanceDate,
-  formatTime12hSimple,
   resolveAttendanceRecord,
 } from '../data/attendanceData';
-import { buildDailyWorkReports } from '../data/reviewsReportsData';
 import { getPersonalTasksForUser } from '../data/taskManagementData';
 import {
   fetchMyDailyReports,
@@ -31,10 +28,25 @@ function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function getCurrentTimeHHMM() {
-  const now = new Date();
-  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-}
+const getIndiaDate = () => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date());
+  const value = Object.fromEntries(parts.map(({ type, value: part }) => [type, part]));
+  return `${value.year}-${value.month}-${value.day}`;
+};
+
+const formatIndiaSubmissionDateTime = (value) => value
+  ? new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'medium',
+    }).format(new Date(value))
+  : '';
+
+const formatIndiaSubmissionDate = (value) => value
+  ? new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata', dateStyle: 'medium',
+    }).format(new Date(value))
+  : '';
 
 /**
  * Portal 04 — Employee Daily Work Report Module (Phase 4.2).
@@ -55,7 +67,7 @@ export default function EmployeeDailyReportPage({
   onNavigate,
   onLogActivity,
 }) {
-  const effectiveToday = serverToday || ATTENDANCE_REFERENCE_TODAY;
+  const effectiveToday = serverToday || getIndiaDate();
   const employeeId = user?.linkedEmployeeId || 'EMP-1021';
   const employeeName = user?.name || 'Karan Nair';
 
@@ -76,7 +88,7 @@ export default function EmployeeDailyReportPage({
     [tasks, employeeName],
   );
 
-  const [reportDate, setReportDate] = useState(effectiveToday);
+  const reportDate = effectiveToday;
   const [selectedTaskIds, setSelectedTaskIds] = useState(() =>
     personalTasks.filter((t) => t.status !== 'Pending').slice(0, 2).map((t) => t.id),
   );
@@ -93,10 +105,6 @@ export default function EmployeeDailyReportPage({
   const [selectedHistoryReport, setSelectedHistoryReport] = useState(null);
 
   useEffect(() => {
-    if (serverToday) setReportDate(serverToday);
-  }, [serverToday]);
-
-  useEffect(() => {
     if (!authToken) return;
     let cancelled = false;
     fetchMyDailyReports(authToken)
@@ -106,7 +114,6 @@ export default function EmployeeDailyReportPage({
           const key = `${rep.employeeId}_${rep.reportDate}`;
           onSaveSubmittedReport?.(key, {
             ...rep,
-            submissionTime: rep.submittedAt ? rep.submittedAt.slice(11, 16) : '18:00',
             reportStatus: rep.status || 'Submitted',
           });
         });
@@ -133,24 +140,10 @@ export default function EmployeeDailyReportPage({
     resolveAttendanceRecord(employeeObj, reportDate, attendanceRecords).reportStatus === 'Submitted';
 
   const reportHistory = useMemo(() => {
-    const dates = ['2026-12-18', '2026-12-17', '2026-12-16', '2026-12-15', '2026-12-14'];
-    const items = [];
-    dates.forEach((dt) => {
-      const customKey = `${employeeId}_${dt}`;
-      if (submittedReportsByKey[customKey]) {
-        items.push(submittedReportsByKey[customKey]);
-        return;
-      }
-      const built = buildDailyWorkReports({
-        employees: [employeeObj],
-        tasks,
-        attendanceRecords,
-        reportDate: dt,
-      });
-      if (built.length > 0) items.push(built[0]);
-    });
-    return items;
-  }, [employeeId, employeeObj, tasks, attendanceRecords, submittedReportsByKey]);
+    return Object.values(submittedReportsByKey)
+      .filter((report) => report.employeeId === employeeId && report.submittedAt)
+      .sort((left, right) => new Date(right.submittedAt) - new Date(left.submittedAt));
+  }, [employeeId, submittedReportsByKey]);
 
   const submittedCount = reportHistory.filter((r) => r.reportStatus === 'Submitted').length;
 
@@ -213,7 +206,6 @@ export default function EmployeeDailyReportPage({
       return;
     }
 
-    const nowHHMM = getCurrentTimeHHMM();
     const linkedTasks = personalTasks.filter((t) => selectedTaskIds.includes(t.id));
     const activities = [
       ...linkedTasks.map((t) => `${t.id}: ${t.title}`),
@@ -230,7 +222,6 @@ export default function EmployeeDailyReportPage({
       department: employeeObj.department,
       teamName: employeeObj.teamName,
       reportDate,
-      submissionTime: nowHHMM,
       reportStatus: 'Submitted',
       completedTaskCount: linkedTasks.filter((t) => t.status === 'Completed').length || linkedTasks.length,
       relatedTasks: linkedTasks,
@@ -265,6 +256,8 @@ export default function EmployeeDailyReportPage({
           reportRecord = {
             ...reportRecord,
             id: res.report.id,
+            reportDate: res.report.reportDate,
+            submittedAt: res.report.submittedAt,
           };
         }
       } catch (err) {
@@ -276,15 +269,16 @@ export default function EmployeeDailyReportPage({
       }
     }
 
-    onSaveSubmittedReport?.(selectedDateKey, reportRecord);
+    const submittedDateKey = `${employeeId}_${reportRecord.reportDate}`;
+    onSaveSubmittedReport?.(submittedDateKey, reportRecord);
 
     onAttendanceRecordsChange((prev) => ({
       ...prev,
-      [selectedDateKey]: {
-        ...(prev[selectedDateKey] || resolveAttendanceRecord(employeeObj, reportDate, prev)),
-        key: selectedDateKey,
+      [submittedDateKey]: {
+        ...(prev[submittedDateKey] || resolveAttendanceRecord(employeeObj, reportRecord.reportDate, prev)),
+        key: submittedDateKey,
         employeeId,
-        date: reportDate,
+        date: reportRecord.reportDate,
         reportStatus: 'Submitted',
         sourceNote: 'Daily Work Report submitted; manual checkout permitted.',
       },
@@ -294,13 +288,13 @@ export default function EmployeeDailyReportPage({
       module: 'Reviews & Reports',
       moduleRouteId: 'daily-reports',
       activityType: 'Daily Report',
-      actionDescription: `${employeeName} submitted Daily Work Report for ${formatAttendanceDate(reportDate)}.`,
+      actionDescription: `${employeeName} submitted Daily Work Report for ${formatAttendanceDate(reportRecord.reportDate)}.`,
       relatedEntityId: reportRecord.id,
       outcome: 'Success',
     });
 
     setNotice(
-      `Daily Work Report submitted for ${formatAttendanceDate(reportDate)}. Manual checkout is now unlocked in Attendance.`,
+      `Daily Work Report submitted for ${formatAttendanceDate(reportRecord.reportDate)}. Manual checkout is now unlocked in Attendance.`,
     );
     setErrors({});
   };
@@ -405,9 +399,9 @@ export default function EmployeeDailyReportPage({
               <input
                 id="emp-dr-date"
                 type="date"
-                value={reportDate}
-                max={ATTENDANCE_REFERENCE_TODAY}
-                onChange={(e) => setReportDate(e.target.value || ATTENDANCE_REFERENCE_TODAY)}
+                value={authToken ? effectiveToday : reportDate}
+                max={effectiveToday}
+                disabled
                 className="h-[34px] rounded-[12px] border border-[#E4E1E0] bg-[#F8F8F6] px-3 text-[12px] font-medium text-[#292929]"
               />
             </div>
@@ -612,7 +606,7 @@ export default function EmployeeDailyReportPage({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="font-semibold text-[#292929]">
-                      {formatAttendanceDate(rep.reportDate)}
+                      {formatIndiaSubmissionDate(rep.submittedAt)}
                     </span>
                     <StatusBadge
                       label={rep.reportStatus}
@@ -626,9 +620,7 @@ export default function EmployeeDailyReportPage({
                     />
                   </div>
                   <p className="mt-0.5 truncate text-[11px] text-[#666662]">
-                    {rep.submissionTime === '—'
-                      ? 'Pending submission'
-                      : `Submitted ${formatTime12hSimple(rep.submissionTime)}`}
+                    Submitted {formatIndiaSubmissionDateTime(rep.submittedAt)} IST
                   </p>
                 </div>
 

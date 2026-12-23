@@ -6,6 +6,12 @@ const TASK_STATUS_LABELS = {
   internal_review: 'Internal Review', changes_requested: 'Changes Requested',
   client_review: 'Client Review', completed: 'Completed',
 };
+const leadTaskScope = (alias) => `(${alias}."teamLeadId"=$2::uuid OR EXISTS (
+  SELECT 1 FROM employees lead JOIN employees member
+    ON member.team_id=lead.team_id OR member.reporting_manager_id=lead.employee_code
+  WHERE lead.user_id=$2::uuid
+    AND LOWER(member.full_name)=LOWER(${alias}."assignedEmployee")
+))`;
 
 const mapInvoice = (row) => ({
   id: row.id,
@@ -24,6 +30,41 @@ const mapInvoice = (row) => ({
 });
 
 export const getGrowthAnalytics = async (req, res) => {
+  if (req.user?.role === 'client') {
+    try {
+      await pool.query(`CREATE TABLE IF NOT EXISTS client_management_records (
+        id TEXT PRIMARY KEY, record_type TEXT NOT NULL CHECK (record_type IN ('client','onboarding')),
+        payload JSONB NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
+      const clientResult = await pool.query(`SELECT record.id,record.payload FROM client_management_records record
+        JOIN users ON LOWER(record.payload->>'email')=LOWER(users.email)
+        WHERE users.id=$1 AND record.record_type='client' AND record.deleted=FALSE LIMIT 1`, [req.user.id]);
+      if (!clientResult.rowCount) return res.status(403).json({ success: false, message: 'No client account is linked to this user.' });
+      const { id: clientId, payload } = clientResult.rows[0];
+      const taskResult = await pool.query(`SELECT task."taskId" AS id,task.title,task."projectId"::text AS "projectId",task."projectCode" AS "projectCode",task."projectName",task.status,task.progress,task."createdAt" AS "createdAt",task."dueDate" AS "dueDate"
+        FROM tasks task WHERE COALESCE(task."isPersonal",FALSE)=FALSE AND (task."clientCode"=$1 OR task."clientId"::text=$1 OR LOWER(task."clientName")=LOWER($2)) ORDER BY task."createdAt" DESC`, [clientId, payload.companyName || '']);
+      const projectMap = new Map();
+      taskResult.rows.forEach((task) => {
+        const projectId = task.projectId || task.projectCode || `unassigned:${task.projectName || ''}`;
+        if (!projectMap.has(projectId)) projectMap.set(projectId, { id: projectId, name: task.projectName || 'General Project', clientId, clientName: payload.companyName || '', tasks: [], totalTasks: 0, completedTasks: 0, progress: 0 });
+        const project = projectMap.get(projectId);
+        project.tasks.push({ ...task, status: TASK_STATUS_LABELS[task.status] || task.status });
+        project.totalTasks += 1;
+        if (task.status === 'completed') project.completedTasks += 1;
+      });
+      const projects = [...projectMap.values()].map((project) => ({ ...project, progress: project.totalTasks ? Math.round(project.completedTasks / project.totalTasks * 100) : 0, status: project.totalTasks && project.completedTasks === project.totalTasks ? 'Completed' : 'In Progress' }));
+      const tasks = taskResult.rows.map((task) => ({ ...task, status: TASK_STATUS_LABELS[task.status] || task.status }));
+      const completedTasks = tasks.filter((task) => task.status === 'Completed').length;
+      return res.json({ success: true, source: 'neon', analytics: {
+        clients: [{ id: clientId, companyName: payload.companyName || '', status: payload.status || 'Active' }],
+        tasks, projects, invoices: [], leads: [], teams: [],
+        summary: { totalTasks: tasks.length, completedTasks, taskCompletionRate: tasks.length ? Number((completedTasks * 100 / tasks.length).toFixed(1)) : 0, totalProjects: projects.length },
+      } });
+    } catch (error) {
+      console.error('Client growth analytics query error:', error);
+      return res.status(500).json({ success: false, message: 'Failed to load client growth analytics.' });
+    }
+  }
   if (!BUSINESS_ROLES.has(req.user?.role)) return res.status(403).json({ success: false, message: 'Business growth analytics are not available to this role.' });
   const isTeamLead = req.user.role === 'team_lead';
   try {
@@ -31,7 +72,8 @@ export const getGrowthAnalytics = async (req, res) => {
       to_regclass('public.invoice_records') IS NOT NULL AS has_invoices,
       to_regclass('public.invoice_payments') IS NOT NULL AS has_payments,
       to_regclass('public.sales_leads') IS NOT NULL AS has_leads,
-      to_regclass('public.client_management_records') IS NOT NULL AS has_client_records`);
+      to_regclass('public.client_management_records') IS NOT NULL AS has_client_records,
+      to_regclass('public.daily_work_reports') IS NOT NULL AS has_daily_reports`);
     const availability = optionalTables.rows[0];
     const paymentJoin = availability.has_invoices && availability.has_payments
       ? `LEFT JOIN LATERAL (
@@ -46,13 +88,13 @@ export const getGrowthAnalytics = async (req, res) => {
         COALESCE(task."projectId"::text,task."projectCode") AS "projectId", task."projectName",
         task."teamId"::text AS "teamId", task.status, task."createdAt" AS "createdAt",
         task."updatedAt" AS "updatedAt", task."dueDate" AS "dueDate"
-        FROM tasks task WHERE ($1::boolean=FALSE OR task."teamLeadId"=$2::uuid)
+        FROM tasks task WHERE ($1::boolean=FALSE OR ${leadTaskScope('task')})
         ORDER BY task."createdAt" DESC`, [isTeamLead,req.user.id]),
       pool.query(`SELECT client.id::text AS id, client.company_name AS "companyName", client.status,
         client.onboarding_date AS "onboardedDate", client.assigned_team_id AS "assignedTeamId",
         client.email, client.primary_contact AS "contactName"
         FROM clients client
-        WHERE ($1::boolean=FALSE OR EXISTS (SELECT 1 FROM tasks task WHERE task."clientId"=client.id AND task."teamLeadId"=$2::uuid))
+        WHERE ($1::boolean=FALSE OR EXISTS (SELECT 1 FROM tasks task WHERE task."clientId"=client.id AND ${leadTaskScope('task')}))
         ORDER BY client.company_name`, [isTeamLead,req.user.id]),
       pool.query(`SELECT project.id::text AS id, project."projectName" AS "projectName", project.status,
         project."startDate" AS "startDate", project."dueDate" AS "dueDate", project."clientId"::text AS "clientId",
@@ -62,12 +104,13 @@ export const getGrowthAnalytics = async (req, res) => {
         COALESCE(revenue.billed_amount,0)::float AS "billedRevenue"
         FROM projects project
         LEFT JOIN clients client ON client.id=project."clientId"
-        LEFT JOIN tasks task ON task."projectId"=project.id AND ($1::boolean=FALSE OR task."teamLeadId"=$2::uuid)
+        LEFT JOIN tasks task ON task."projectId"=project.id AND ($1::boolean=FALSE OR ${leadTaskScope('task')})
         ${paymentJoin}
-        WHERE ($1::boolean=FALSE OR EXISTS (SELECT 1 FROM tasks lead_task WHERE lead_task."projectId"=project.id AND lead_task."teamLeadId"=$2::uuid))
+        WHERE ($1::boolean=FALSE OR EXISTS (SELECT 1 FROM tasks lead_task WHERE lead_task."projectId"=project.id AND ${leadTaskScope('lead_task')}))
         GROUP BY project.id,client.company_name,revenue.billed_amount ORDER BY project."projectName"`, [isTeamLead,req.user.id]),
       pool.query(`SELECT team.id::text AS id, team."teamName" AS name, team.department,
         COUNT(task.id)::int AS "taskCount", COUNT(task.id) FILTER (WHERE task.status='completed')::int AS "completedTasks",
+        COUNT(task.id) FILTER (WHERE task.status <> 'completed')::int AS "pendingTasks",
         COUNT(task.id) FILTER (WHERE task.status <> 'completed' AND task."dueDate"::date < CURRENT_DATE)::int AS "overdueTasks",
         COALESCE(ROUND(100.0 * COUNT(task.id) FILTER (WHERE task.status='completed') / NULLIF(COUNT(task.id),0),1),0)::float AS "completionRate"
         FROM teams team LEFT JOIN tasks task ON task."teamId"=team.id
@@ -86,7 +129,7 @@ export const getGrowthAnalytics = async (req, res) => {
           jsonb_agg(jsonb_build_object('id',payment.id,'amount',payment.amount,'date',payment.payment_date,'method',payment.method,'reference',payment.reference,'notes',payment.notes,'isMock',false) ORDER BY payment.payment_date,payment.created_at) payment_history
           FROM invoice_payments payment WHERE payment.invoice_id=invoice.id AND payment.deleted_at IS NULL) payment_summary ON TRUE` : 'LEFT JOIN LATERAL (SELECT 0::numeric amount_paid, NULL::jsonb payment_history) payment_summary ON TRUE'}
         WHERE invoice.deleted_at IS NULL
-          AND ($1::boolean=FALSE OR EXISTS (SELECT 1 FROM tasks scoped WHERE scoped."teamLeadId"=$2::uuid AND (scoped."projectId"::text=invoice.project_id OR scoped."projectName"=invoice.project_name OR scoped."clientId"::text=invoice.client_id)))
+          AND ($1::boolean=FALSE OR EXISTS (SELECT 1 FROM tasks scoped WHERE ${leadTaskScope('scoped')} AND (scoped."projectId"::text=invoice.project_id OR scoped."projectName"=invoice.project_name OR scoped."clientId"::text=invoice.client_id)))
         ORDER BY invoice.issue_date`, [isTeamLead,req.user.id]);
       invoices = invoiceResult.rows.map(mapInvoice);
       for (const invoice of invoices) {
@@ -108,7 +151,7 @@ export const getGrowthAnalytics = async (req, res) => {
     const clients = clientsResult.rows;
     if (availability.has_client_records) {
       const records = await pool.query(`SELECT id,payload FROM client_management_records WHERE record_type='client' AND deleted=FALSE
-        AND ($1::boolean=FALSE OR id IN (SELECT DISTINCT COALESCE(task."clientCode",task."clientId"::text) FROM tasks task WHERE task."teamLeadId"=$2::uuid))`, [isTeamLead,req.user.id]);
+        AND ($1::boolean=FALSE OR id IN (SELECT DISTINCT COALESCE(task."clientCode",task."clientId"::text) FROM tasks task WHERE ${leadTaskScope('task')}))`, [isTeamLead,req.user.id]);
       const knownIds = new Set(clients.map((client) => client.id));
       records.rows.forEach(({ id, payload }) => {
         if (knownIds.has(id)) return;
@@ -123,12 +166,51 @@ export const getGrowthAnalytics = async (req, res) => {
     }));
     const completionRate = tasks.length
       ? Number((100 * tasks.filter((task) => task.status === 'Completed').length / tasks.length).toFixed(1)) : 0;
+    let teamAnalytics;
+    if (isTeamLead) {
+      const [employeesResult, monthlyTasksResult, monthlyReportsResult] = await Promise.all([
+        pool.query(`SELECT employee.employee_code AS "employeeId", employee.full_name AS "employeeName",
+          employee.department, COUNT(task.id)::int AS "totalTasks",
+          COUNT(task.id) FILTER (WHERE task.status='completed')::int AS "completedTasks",
+          COUNT(task.id) FILTER (WHERE task.status<>'completed')::int AS "pendingTasks",
+          COUNT(task.id) FILTER (WHERE task.status IN ('submitted','internal_review','client_review'))::int AS "submittedTasks",
+          COALESCE(ROUND(100.0 * COUNT(task.id) FILTER (WHERE task.status='completed') / NULLIF(COUNT(task.id),0),1),0)::float AS "completionRate"
+          FROM employees employee
+          JOIN employees lead ON lead.user_id=$1 AND (employee.team_id=lead.team_id OR employee.reporting_manager_id=lead.employee_code)
+          LEFT JOIN tasks task ON task."teamLeadId"=$1 AND LOWER(task."assignedEmployee")=LOWER(employee.full_name)
+          GROUP BY employee.employee_code,employee.full_name,employee.department ORDER BY employee.full_name`, [req.user.id]),
+        pool.query(`SELECT TO_CHAR(task."createdAt"::date,'YYYY-MM') AS month,
+          COUNT(*)::int AS "totalTasks", COUNT(*) FILTER (WHERE task.status='completed')::int AS "completedTasks",
+          COUNT(*) FILTER (WHERE task.status<>'completed')::int AS "pendingTasks"
+          FROM tasks task WHERE ${leadTaskScope('task').replaceAll('$2::uuid', '$1::uuid')}
+          GROUP BY TO_CHAR(task."createdAt"::date,'YYYY-MM') ORDER BY month`, [req.user.id]),
+        availability.has_daily_reports
+          ? pool.query(`SELECT TO_CHAR(report.report_date,'YYYY-MM') AS month, COUNT(*)::int AS "submittedReports",
+              COUNT(DISTINCT report.employee_code)::int AS "reportingEmployees"
+              FROM daily_work_reports report
+              WHERE report.employee_code IN (SELECT member.employee_code FROM employees lead
+                JOIN employees member ON member.team_id=lead.team_id OR member.reporting_manager_id=lead.employee_code
+                WHERE lead.user_id=$1)
+              GROUP BY TO_CHAR(report.report_date,'YYYY-MM') ORDER BY month`, [req.user.id])
+          : Promise.resolve({ rows: [] }),
+      ]);
+      const monthly = new Map(monthlyTasksResult.rows.map((row) => [row.month, { ...row, submittedReports: 0, reportingEmployees: 0 }]));
+      monthlyReportsResult.rows.forEach((row) => {
+        const current = monthly.get(row.month) || { month: row.month, totalTasks: 0, completedTasks: 0, pendingTasks: 0 };
+        monthly.set(row.month, { ...current, submittedReports: row.submittedReports, reportingEmployees: row.reportingEmployees });
+      });
+      teamAnalytics = {
+        employees: employeesResult.rows,
+        monthlyReports: [...monthly.values()].sort((a, b) => a.month.localeCompare(b.month)),
+      };
+    }
     return res.json({ success: true, source: 'neon', analytics: {
       clients, tasks, leads, invoices,
       projects,
       teams: teamsResult.rows,
       revenue: Object.fromEntries(Object.entries(revenue).map(([key,value]) => [key,Number(value.toFixed(2))])),
       summary: { activeClients: clients.filter((client) => client.status === 'Active').length, totalClients: clients.length, taskCompletionRate: completionRate, totalTasks: tasks.length, completedTasks: tasks.filter((task) => task.status === 'Completed').length, totalProjects: projects.length, totalTeams: teamsResult.rows.length },
+      ...(teamAnalytics ? { teamAnalytics } : {}),
     } });
   } catch (error) {
     console.error('Growth analytics query error:', error);

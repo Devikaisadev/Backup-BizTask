@@ -3,6 +3,8 @@ import pool from '../config/postgres.js';
 import { recordActivity } from '../services/activityLogService.js';
 import { awardPerformancePoints } from '../services/performanceService.js';
 import { saveTemporarySelfie } from '../services/selfieStorageService.js';
+import ExcelJS from 'exceljs';
+import PDFDocument from 'pdfkit';
 
 let initialized;
 
@@ -223,6 +225,9 @@ const mapAttendanceRow = (row) => ({
   selfieId: row.selfie_id || null,
   selfieExpiresAt: row.selfie_expires_at ? new Date(row.selfie_expires_at).toISOString() : null,
   reportStatus: row.report_submitted ? 'Submitted' : 'Pending',
+  workingHours: row.check_in_at && row.check_out_at
+    ? Math.max(0, Math.round((new Date(row.check_out_at) - new Date(row.check_in_at)) / 36000) / 100)
+    : null,
   notes: row.notes || '',
   source: 'backend',
 });
@@ -235,13 +240,16 @@ const mapLeaveRow = (row) => ({
   department: row.department || '',
   teamName: row.team_name || '',
   type: row.request_type,
+  requestType: row.request_type,
   startDate: toDateOnly(row.start_date),
   endDate: toDateOnly(row.end_date),
   reason: row.reason,
   status: row.status,
   reviewedBy: row.reviewed_by || null,
   reviewNote: row.review_note || '',
+  decisionReason: row.review_note || (row.status === 'Approved' ? `Approved by ${row.reviewed_by || 'reviewer'}.` : ''),
   createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
+  reviewedAt: row.status === 'Pending' ? null : (row.updated_at ? new Date(row.updated_at).toISOString() : null),
 });
 
 export const getMyAttendance = async (req, res) => {
@@ -495,7 +503,10 @@ export const listAuthorizedAttendance = async (req, res) => {
     const conditions = [];
     const params = [];
 
-    if (date && /^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
+      return res.status(400).json({ success: false, message: 'Date must use YYYY-MM-DD format.' });
+    }
+    if (date) {
       params.push(String(date));
       conditions.push(`a.attendance_date = $${params.length}`);
     }
@@ -508,7 +519,8 @@ export const listAuthorizedAttendance = async (req, res) => {
       conditions.push(`COALESCE(e.role, 'Employee') <> 'Super Admin'`);
     } else if (role === 'team_lead') {
       params.push(req.user.id);
-      conditions.push(`e.reporting_manager_id = (SELECT employee_code FROM employees WHERE user_id = $${params.length} LIMIT 1)`);
+      conditions.push(`(e.reporting_manager_id = (SELECT employee_code FROM employees WHERE user_id = $${params.length} LIMIT 1)
+        OR e.team_id IN (SELECT t.id::text FROM teams t WHERE t.team_lead_id = $${params.length}))`);
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -518,16 +530,16 @@ export const listAuthorizedAttendance = async (req, res) => {
        LEFT JOIN employees e ON e.employee_code = a.employee_code
        ${whereClause}
        ORDER BY a.attendance_date DESC, a.check_in_at DESC NULLS LAST
-       LIMIT 300`,
+       LIMIT 5000`,
       params,
     );
 
     const leavesRes = await pool.query(
       `SELECT l.* FROM leave_wfh_requests l
        LEFT JOIN employees e ON e.employee_code = l.employee_code
-       ${role === 'team_lead' ? 'WHERE e.reporting_manager_id = (SELECT employee_code FROM employees WHERE user_id = $1 LIMIT 1)' : ''}
+       ${role === 'team_lead' ? 'WHERE e.reporting_manager_id = (SELECT employee_code FROM employees WHERE user_id = $1 LIMIT 1) OR e.team_id IN (SELECT t.id::text FROM teams t WHERE t.team_lead_id = $1)' : ''}
        ORDER BY l.created_at DESC
-       LIMIT 150`,
+       LIMIT 1000`,
       role === 'team_lead' ? [req.user.id] : [],
     );
 
@@ -559,14 +571,25 @@ export const createLeaveRequest = async (req, res) => {
     const endDate = String(req.body?.endDate || startDate).trim();
     const reason = String(req.body?.reason || '').trim();
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate) || !reason) {
+    const validDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+    if (!validDate(startDate) || !validDate(endDate) || endDate < startDate || !reason || reason.length > 2000 ||
+        Math.ceil((Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / 86400000) > 365) {
       return res.status(400).json({
         success: false,
         message: 'Valid start date, end date, and reason are required.',
       });
     }
 
-    const requestCode = `LR-${Date.now().toString().slice(-6)}`;
+    const overlap = await pool.query(
+      `SELECT 1 FROM leave_wfh_requests WHERE employee_code = $1 AND status <> 'Rejected'
+       AND start_date <= $3 AND end_date >= $2 LIMIT 1`,
+      [ctx.employeeCode, startDate, endDate],
+    );
+    if (overlap.rowCount) {
+      return res.status(409).json({ success: false, message: 'An active leave/WFH request already overlaps those dates.' });
+    }
+
+    const requestCode = `LR-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const result = await pool.query(
       `INSERT INTO leave_wfh_requests (
         id, request_code, employee_code, user_id, employee_name, department, team_name,
@@ -614,7 +637,35 @@ export const updateLeaveRequestStatus = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Status must be Approved or Rejected.' });
     }
 
-    const result = await pool.query(
+    const client = await pool.connect();
+    let result;
+    try {
+      await client.query('BEGIN');
+      const existingRes = await client.query(
+        `SELECT l.*, e.reporting_manager_id, e.team_id FROM leave_wfh_requests l
+         LEFT JOIN employees e ON e.employee_code = l.employee_code
+         WHERE l.request_code = $1 OR l.id::text = $1 FOR UPDATE OF l`, [lookup]);
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ success: false, message: 'Request not found.' });
+      }
+      if (existing.status !== 'Pending') {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ success: false, message: 'This request has already been reviewed.' });
+      }
+      if (req.user.role === 'team_lead') {
+        const scopeRes = await client.query(
+          `SELECT 1 FROM employees e WHERE e.employee_code = $1 AND (
+            e.reporting_manager_id = (SELECT employee_code FROM employees WHERE user_id = $2 LIMIT 1)
+            OR e.team_id IN (SELECT t.id::text FROM teams t WHERE t.team_lead_id = $2)) LIMIT 1`,
+          [existing.employee_code, req.user.id]);
+        if (!scopeRes.rowCount || existing.user_id === req.user.id) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ success: false, message: 'You may review requests only for employees in your team.' });
+        }
+      }
+      result = await client.query(
       `UPDATE leave_wfh_requests
        SET status = $1,
            review_note = $2,
@@ -622,11 +673,34 @@ export const updateLeaveRequestStatus = async (req, res) => {
            updated_at = NOW()
        WHERE request_code = $4 OR id::text = $4
        RETURNING *`,
-      [status, reviewNote, req.user.username || 'Reviewer', lookup],
-    );
-
-    if (result.rowCount === 0) {
-      return res.status(404).json({ success: false, message: 'Request not found.' });
+      [status, reviewNote, req.user.fullName || req.user.username || 'Reviewer', lookup]);
+      if (status === 'Approved') {
+        const dates = [];
+        const cursor = new Date(`${toDateOnly(existing.start_date)}T00:00:00Z`);
+        const end = new Date(`${toDateOnly(existing.end_date)}T00:00:00Z`);
+        while (cursor <= end && dates.length < 366) {
+          dates.push(cursor.toISOString().slice(0, 10));
+          cursor.setUTCDate(cursor.getUTCDate() + 1);
+        }
+        for (const date of dates) {
+          await client.query(
+            `INSERT INTO attendance_records (id, employee_code, user_id, attendance_date, work_mode, status, notes)
+             VALUES ($1, $2, $3, $4, $5, $5, $6)
+             ON CONFLICT (employee_code, attendance_date) DO UPDATE SET
+               work_mode = EXCLUDED.work_mode, status = EXCLUDED.status, notes = EXCLUDED.notes, updated_at = NOW()
+             WHERE attendance_records.check_in_at IS NULL
+               AND attendance_records.status NOT IN ('Present', 'Late', 'Half-Day', 'Absent')`,
+            [crypto.randomUUID(), existing.employee_code, existing.user_id, date, existing.request_type,
+              `Approved ${existing.request_type} request ${existing.request_code}.`],
+          );
+        }
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
     }
 
     return res.json({
@@ -636,5 +710,61 @@ export const updateLeaveRequestStatus = async (req, res) => {
   } catch (error) {
     console.error('Update leave request error:', error);
     return res.status(500).json({ success: false, message: 'Failed to update request.' });
+  }
+};
+
+export const exportAttendanceReport = async (req, res) => {
+  if (!['super_admin', 'admin', 'team_lead'].includes(req.user?.role)) {
+    return res.status(403).json({ success: false, message: 'Not authorized to export attendance.' });
+  }
+  try {
+    await initializeAttendanceTables();
+    const { startDate, endDate, department, teamId, employeeId, format } = req.query;
+    const validDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+    if (!validDate(startDate) || !validDate(endDate) || endDate < startDate || !['xlsx', 'pdf'].includes(format)) {
+      return res.status(400).json({ success: false, message: 'A valid date range and xlsx or pdf format are required.' });
+    }
+    const params = [startDate, endDate];
+    const filters = ['a.attendance_date BETWEEN $1 AND $2'];
+    const add = (clause, value) => { params.push(value); filters.push(clause.replace('?', `$${params.length}`)); };
+    if (department && department !== 'all') add('e.department = ?', department);
+    if (teamId && teamId !== 'all') add('e.team_id = ?', teamId);
+    if (employeeId && employeeId !== 'all') add('a.employee_code = ?', employeeId);
+    if (req.user.role === 'team_lead') {
+      params.push(req.user.id);
+      filters.push(`(e.reporting_manager_id = (SELECT employee_code FROM employees WHERE user_id = $${params.length} LIMIT 1) OR e.team_id IN (SELECT id::text FROM teams WHERE team_lead_id = $${params.length}))`);
+    } else if (req.user.role === 'admin') filters.push(`COALESCE(e.role, 'Employee') <> 'Super Admin'`);
+    const result = await pool.query(
+      `SELECT a.*, e.full_name, e.department, e.team_name FROM attendance_records a
+       LEFT JOIN employees e ON e.employee_code = a.employee_code WHERE ${filters.join(' AND ')}
+       ORDER BY a.attendance_date, e.full_name`, params);
+    const rows = result.rows.map((r) => ({
+      Employee: r.full_name || r.employee_code, Code: r.employee_code, Department: r.department || '',
+      Team: r.team_name || '', Date: toDateOnly(r.attendance_date), Status: r.status,
+      'Check-in': r.check_in_time || '', 'Check-out': r.check_out_time || '',
+      'Working Hours': r.check_in_at && r.check_out_at ? ((new Date(r.check_out_at) - new Date(r.check_in_at)) / 3600000).toFixed(2) : '',
+    }));
+    const filename = `attendance-${startDate}-to-${endDate}.${format}`;
+    if (format === 'xlsx') {
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('Attendance');
+      sheet.columns = Object.keys(rows[0] || { Employee: '', Code: '', Department: '', Team: '', Date: '', Status: '', 'Check-in': '', 'Check-out': '', 'Working Hours': '' }).map((header) => ({ header, key: header, width: Math.max(14, header.length + 3) }));
+      rows.forEach((row) => sheet.addRow(row));
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      await workbook.xlsx.write(res);
+      return res.end();
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    const doc = new PDFDocument({ margin: 36, size: 'A4', layout: 'landscape' });
+    doc.pipe(res);
+    doc.fontSize(16).text('Attendance Report', { align: 'center' }).moveDown(0.5);
+    doc.fontSize(9).text(`Period: ${startDate} to ${endDate} | Records: ${rows.length}`).moveDown();
+    rows.forEach((row) => doc.fontSize(8).text(`${row.Date}  ${row.Employee} (${row.Code})  ${row.Department} / ${row.Team}  ${row.Status}  ${row['Check-in']} - ${row['Check-out']}  ${row['Working Hours']}h`));
+    doc.end();
+  } catch (error) {
+    console.error('Export attendance error:', error);
+    if (!res.headersSent) return res.status(500).json({ success: false, message: 'Failed to export attendance report.' });
   }
 };

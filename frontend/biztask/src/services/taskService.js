@@ -51,6 +51,17 @@ export const updateTask = async (token, taskId, payload) => {
   return data.task;
 };
 
+export const submitClientTaskReview = async (token, taskId, payload) => {
+  const response = await fetch(`${API_BASE_URL}/tasks/${encodeURIComponent(taskId)}/client-review`, {
+    method: 'PATCH',
+    headers: buildAuthHeaders(token, true),
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonSafe(response);
+  if (!response.ok || !data.success) throw new Error(data.message || 'Unable to save client feedback.');
+  return data.task;
+};
+
 export const deleteTask = async (token, taskId) => {
   const response = await fetch(`${API_BASE_URL}/tasks/${encodeURIComponent(taskId)}`, {
     method: 'DELETE',

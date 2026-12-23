@@ -87,6 +87,7 @@ export const getMyTeam = async (req, res) => {
 
 export const listTeams = async (req, res) => {
   try {
+    const teamLeadFilter = req.user?.role === 'team_lead';
     const result = await pool.query(
       `SELECT team_id, team_name, department,
               MAX(CASE WHEN role = 'Team Lead' THEN employee_code END) AS lead_code,
@@ -94,8 +95,9 @@ export const listTeams = async (req, res) => {
               COUNT(*)::int AS member_count
        FROM employees
        WHERE team_id IS NOT NULL AND team_id <> ''
+         AND ($1::boolean=FALSE OR team_id IN (SELECT team_id FROM employees WHERE user_id=$2 AND team_id IS NOT NULL))
        GROUP BY team_id, team_name, department
-       ORDER BY team_name ASC`,
+      ORDER BY team_name ASC`, [teamLeadFilter, req.user?.id || null],
     );
 
     const teams = result.rows.map((row) => ({

@@ -41,7 +41,7 @@ export const listDailyReportReviews = async (req, res) => {
           SELECT review.* FROM daily_report_reviews review
           JOIN employees target ON target.employee_code=review.employee_id
           JOIN employees reviewer ON reviewer.user_id=$1
-          WHERE target.reporting_manager_id=reviewer.employee_code
+          WHERE target.team_id=reviewer.team_id OR target.reporting_manager_id=reviewer.employee_code
           ORDER BY review.report_date DESC, review.reviewed_at DESC
         `, [req.user.id])
       : await pool.query('SELECT * FROM daily_report_reviews ORDER BY report_date DESC, reviewed_at DESC');
@@ -64,13 +64,20 @@ export const saveDailyReportReview = async (req, res) => {
   }
   try {
     await initializeTable();
+    const effectiveReviewerName = req.user.role === 'team_lead' ? (req.user.username || 'Team Lead') : reviewerName;
     if (req.user.role === 'team_lead') {
       const authorized = await pool.query(`
-        SELECT 1 FROM employees target
+        SELECT report.report_date FROM daily_work_reports report
+        JOIN employees target ON target.employee_code=report.employee_code
         JOIN employees reviewer ON reviewer.user_id=$1
-        WHERE target.employee_code=$2 AND target.reporting_manager_id=reviewer.employee_code
-      `, [req.user.id, employeeId]);
-      if (!authorized.rowCount) return res.status(403).json({ success: false, message: 'Team leads can review reports only for their direct reports.' });
+        WHERE report.report_id=$2 AND report.employee_code=$3
+          AND (target.team_id=reviewer.team_id OR target.reporting_manager_id=reviewer.employee_code)
+      `, [req.user.id, reportId, employeeId]);
+      if (!authorized.rowCount) return res.status(403).json({ success: false, message: 'Team leads can review only submitted reports from their assigned team.' });
+      const savedReportDate = authorized.rows[0].report_date instanceof Date
+        ? authorized.rows[0].report_date.toISOString().slice(0, 10)
+        : String(authorized.rows[0].report_date).slice(0, 10);
+      if (savedReportDate !== reportDate) return res.status(400).json({ success: false, message: 'Report date does not match the saved submission.' });
     }
     const previous = await pool.query('SELECT employee_id, report_date, reviewer_name, note FROM daily_report_reviews WHERE report_id=$1', [reportId]);
     const result = await pool.query(`
@@ -80,12 +87,12 @@ export const saveDailyReportReview = async (req, res) => {
         reviewer_id=EXCLUDED.reviewer_id, reviewer_name=EXCLUDED.reviewer_name, note=EXCLUDED.note,
         reviewed_at=NOW(), updated_at=NOW()
       RETURNING *
-    `, [reportId, employeeId, reportDate, req.user?.id || null, reviewerName, note]);
+    `, [reportId, employeeId, reportDate, req.user?.id || null, effectiveReviewerName, note]);
     recordActivity(req, {
       module: 'Reviews', action: previous.rowCount ? 'daily_report_review_updated' : 'daily_report_review_created', entityId: reportId,
       description: `${previous.rowCount ? 'Updated' : 'Added'} a daily report review for ${employeeId}.`,
       oldValue: previous.rows[0] || null,
-      newValue: { employeeId, reportDate, reviewerName, note },
+      newValue: { employeeId, reportDate, reviewerName: effectiveReviewerName, note },
     });
     notifyEmployeeCode(employeeId, { type: 'review_completed', title: 'Daily report reviewed', body: `Your daily report for ${reportDate} was reviewed.`, module: 'Reviews', entityId: reportId, targetRoute: 'reviews-reports', excludeUserId: req.user?.id, dedupeKey: `review:${reportId}:${result.rows[0].updated_at}` });
     return res.json({ success: true, review: mapRow(result.rows[0]) });

@@ -3,6 +3,7 @@ import {
   checkIn,
   checkOut,
   createLeaveRequest,
+  exportAttendanceReport,
   getMyAttendance,
   listAuthorizedAttendance,
   updateLeaveRequestStatus,
@@ -14,6 +15,7 @@ const router = express.Router();
 router.use(verifyToken);
 
 router.get('/me', getMyAttendance);
+router.get('/export', exportAttendanceReport);
 router.post('/check-in', checkIn);
 router.post('/check-out', checkOut);
 router.get('/', listAuthorizedAttendance);

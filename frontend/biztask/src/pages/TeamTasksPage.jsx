@@ -16,6 +16,8 @@ import TaskKanbanBoard from '../components/tasks/TaskKanbanBoard';
 import TaskListView from '../components/tasks/TaskListView';
 import TeamTaskAssignmentDrawer from '../components/tasks/TeamTaskAssignmentDrawer';
 import TeamTaskReassignModal from '../components/tasks/TeamTaskReassignModal';
+import TaskFormDrawer from '../components/tasks/TaskFormDrawer';
+import { createTask as createTaskApi } from '../services/taskService';
 import {
   getScopedTeamTasks,
   PROJECTS,
@@ -43,6 +45,16 @@ function formatTimestampNow() {
   }).format(new Date());
 }
 
+function getLocalToday() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function hasPastTaskDate(task) {
+  const today = getLocalToday();
+  return Boolean((task.startDate && task.startDate < today) || (task.dueDate && task.dueDate < today));
+}
+
 /**
  * Portal 03 — Team Lead Team Task Management Module (Task 3.3).
  * Reuses Super Admin TaskListView, TaskKanbanBoard, and TaskDetailsDrawer while scoping strictly
@@ -50,6 +62,7 @@ function formatTimestampNow() {
  */
 export default function TeamTasksPage({
   user,
+  authToken = '',
   teams = [],
   employees = [],
   tasks = [],
@@ -83,6 +96,8 @@ export default function TeamTasksPage({
   });
   const [reassignTarget, setReassignTarget] = useState(null);
   const [feedback, setFeedback] = useState(null);
+  const [isCreateTaskOpen, setIsCreateTaskOpen] = useState(false);
+  const [isCreatingTask, setIsCreatingTask] = useState(false);
 
   const ledTeams = useMemo(() => {
     const owned = teams.filter((t) => t.teamLeadId === leadEmployeeId);
@@ -232,6 +247,10 @@ export default function TeamTasksPage({
 
   // Delegate unassigned task to active employee
   const handleAssignTask = (task, employee, additionalInstructions) => {
+    if (hasPastTaskDate(task)) {
+      setFeedback({ type: 'error', message: 'A task with a past start or due date cannot be assigned. Update the dates to today or later first.' });
+      return;
+    }
     const nowLabel = formatTimestampNow();
     onTasksChange((prev) =>
       prev.map((item) => {
@@ -287,6 +306,10 @@ export default function TeamTasksPage({
 
   // Reassign task without creating duplicate record
   const handleConfirmReassign = (task, nextEmployee, reason) => {
+    if (hasPastTaskDate(task)) {
+      setFeedback({ type: 'error', message: 'A task with a past start or due date cannot be reassigned. Update the dates to today or later first.' });
+      return;
+    }
     const nowLabel = formatTimestampNow();
     const prevAssignee = task.assignedEmployee;
 
@@ -374,9 +397,45 @@ export default function TeamTasksPage({
     });
   };
 
+  const handleCreateTask = async (formData) => {
+    if (isCreatingTask || !primaryTeam) return;
+    setIsCreatingTask(true);
+    const timestamp = formatTimestampNow();
+    const payload = {
+      ...formData,
+      teamId: primaryTeam.id,
+      teamLeadName: leadName,
+      assignedEmployee: formData.assignedEmployee,
+      status: 'Pending',
+      deliverables: [],
+      reviewHistory: [],
+      timeline: [{ id: `tl-${Date.now()}`, text: `Task created by ${leadName} for ${formData.assignedEmployee}.`, timestamp }],
+    };
+    try {
+      if (authToken) {
+        const created = await createTaskApi(authToken, payload);
+        onTasksChange((prev) => [created, ...prev]);
+        setFeedback({ type: 'success', message: `${created.id} created and assigned to ${created.assignedEmployee || formData.assignedEmployee}.` });
+      } else {
+        const nextNum = tasks.reduce((max, task) => {
+          const parsed = Number(String(task.id).replace('TSK-', ''));
+          return Number.isFinite(parsed) ? Math.max(max, parsed) : max;
+        }, 1050) + 1;
+        const created = { id: `TSK-${nextNum}`, ...payload, createdAt: new Date().toISOString(), teamLeadId: leadEmployeeId };
+        onTasksChange((prev) => [created, ...prev]);
+        setFeedback({ type: 'success', message: `${created.id} created and assigned to ${created.assignedEmployee}.` });
+      }
+      setIsCreateTaskOpen(false);
+    } catch (err) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to create task.' });
+    } finally {
+      setIsCreatingTask(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-[16px] min-w-0">
-      {/* 1. Header & Assign Task CTA */}
+      {/* 1. Header & Create Task CTA */}
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -396,11 +455,11 @@ export default function TeamTasksPage({
 
         <button
           type="button"
-          onClick={() => setAssignDrawerState({ isOpen: true, task: null })}
+          onClick={() => setIsCreateTaskOpen(true)}
           className="inline-flex h-[38px] shrink-0 items-center gap-2 rounded-[24px] bg-[#292929] px-4 text-[12px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer self-start sm:self-center"
         >
           <IconPlus className="w-[15px] h-[15px] text-[#F5D66F]" />
-          <span>Assign Task</span>
+          <span>Create Task</span>
         </button>
       </section>
 
@@ -749,6 +808,16 @@ export default function TeamTasksPage({
         attendanceRecords={attendanceRecords}
         onClose={() => setAssignDrawerState({ isOpen: false, task: null })}
         onAssign={handleAssignTask}
+      />
+
+      <TaskFormDrawer
+        isOpen={isCreateTaskOpen}
+        editingTask={null}
+        clients={clients}
+        teamMembers={teamMembers.filter((member) => member.id !== leadEmployeeId)}
+        teamId={primaryTeam?.id}
+        onClose={() => setIsCreateTaskOpen(false)}
+        onSave={handleCreateTask}
       />
 
       <TeamTaskReassignModal

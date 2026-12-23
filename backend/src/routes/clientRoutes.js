@@ -3,8 +3,9 @@ import { deleteClientRecord, listClientRecords, saveClientRecord } from '../cont
 import { requireAdminOrSuperAdmin, verifyToken } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
-router.use(verifyToken, requireAdminOrSuperAdmin);
-router.get('/', listClientRecords);
+router.use(verifyToken);
+router.get('/', (req, res, next) => ['team_lead', 'client'].includes(req.user?.role) ? next() : requireAdminOrSuperAdmin(req, res, next), listClientRecords);
+router.use(requireAdminOrSuperAdmin);
 router.put('/:id', saveClientRecord);
 router.delete('/:id', deleteClientRecord);
 export default router;

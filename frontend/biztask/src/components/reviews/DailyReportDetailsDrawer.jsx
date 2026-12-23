@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { formatAttendanceDate, formatTime12hSimple } from '../../data/attendanceData';
+import { formatAttendanceDate } from '../../data/attendanceData';
 import StatusBadge from '../dashboard/StatusBadge';
 import EmployeeAvatar from '../employees/EmployeeAvatar';
 import { IconClose, IconLock, IconPaperclip } from '../icons/NavIcons';
@@ -119,9 +119,9 @@ function DailyReportDetailsDrawerContent({
             <div>
               <p className="text-[11px] text-[#6E6E6B]">Submission Time</p>
               <p className="font-semibold text-[#292929]">
-                {report.submissionTime === '—'
-                  ? 'Not submitted yet'
-                  : formatTime12hSimple(report.submissionTime)}
+                {report.submittedAt
+                  ? `${new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(report.submittedAt))} IST`
+                  : 'Submission timestamp unavailable'}
               </p>
             </div>
             <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#E4E1E0] pt-2.5 text-[11px] text-[#52524E]">

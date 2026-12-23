@@ -8,6 +8,13 @@ import pool from '../config/postgres.js';
 let extraColumnsReady;
 const ensureTaskExtraColumns = () =>
   (extraColumnsReady ||= pool.query(`
+    CREATE TABLE IF NOT EXISTS client_management_records (
+      id TEXT PRIMARY KEY,
+      record_type TEXT NOT NULL CHECK (record_type IN ('client', 'onboarding')),
+      payload JSONB NOT NULL,
+      deleted BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
     ALTER TABLE tasks
       ADD COLUMN IF NOT EXISTS "isPersonal" BOOLEAN NOT NULL DEFAULT FALSE,
       ADD COLUMN IF NOT EXISTS "category" TEXT,
@@ -66,6 +73,22 @@ const toIsoDateOnly = (value) => {
   return str.length >= 10 ? str.slice(0, 10) : str;
 };
 
+const getTaskToday = () => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: process.env.TASK_TIMEZONE || process.env.ATTENDANCE_TIMEZONE || 'Asia/Kolkata',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date());
+  return `${parts.find((part) => part.type === 'year')?.value}-${parts.find((part) => part.type === 'month')?.value}-${parts.find((part) => part.type === 'day')?.value}`;
+};
+
+const isValidDateOnly = (value) => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
+const taskDateValidationMessage = 'Task dates cannot be in the past. Choose today or a future date.';
+
 const mapTaskRow = (row) => ({
   id: row.taskId,
   dbId: row.id,
@@ -97,6 +120,15 @@ const mapTaskRow = (row) => ({
   createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : new Date().toISOString(),
   updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : new Date().toISOString(),
 });
+
+const mapClientTaskRow = (row) => {
+  const task = mapTaskRow(row);
+  return {
+    ...task,
+    reviewHistory: task.reviewHistory.filter((review) => /\(Client\)/i.test(String(review.reviewer || ''))),
+    timeline: task.timeline.filter((event) => /client|changes requested/i.test(String(event.text || ''))),
+  };
+};
 
 const generateNextTaskCode = async () => {
   const result = await pool.query(
@@ -171,8 +203,8 @@ const getTaskScope = (user) => {
         OR EXISTS (
           SELECT 1 FROM employees member
           JOIN employees lead ON lead.user_id = $1
-          WHERE member.user_id = task."ownerUserId"
-            AND member.reporting_manager_id = lead.employee_code
+          WHERE (member.user_id = task."ownerUserId" OR LOWER(member.full_name) = LOWER(task."assignedEmployee"))
+            AND (member.team_id = lead.team_id OR member.reporting_manager_id = lead.employee_code)
         )
       )`,
       params: [user.id],
@@ -194,7 +226,7 @@ const getTaskScope = (user) => {
     JOIN users scoped_user ON scoped_user.id=$1
     WHERE scoped_client.record_type='client' AND scoped_client.deleted=FALSE
       AND LOWER(scoped_client.payload->>'email')=LOWER(scoped_user.email)
-      AND (task."clientCode"=scoped_client.id OR LOWER(task."clientName")=LOWER(scoped_client.payload->>'companyName')))`, params: [user.id] };
+      AND (task."clientCode"=scoped_client.id OR task."clientId"::text=scoped_client.id OR LOWER(task."clientName")=LOWER(scoped_client.payload->>'companyName')))`, params: [user.id] };
   return { clause: 'FALSE', params: [] };
 };
 
@@ -206,7 +238,7 @@ export const getAllTasks = async (req, res) => {
     const result = await pool.query(
       `SELECT task.* FROM tasks task WHERE ${scope.clause} ORDER BY task."createdAt" DESC`, scope.params,
     );
-    const tasks = result.rows.map(mapTaskRow);
+    const tasks = result.rows.map((row) => req.user?.role === 'client' ? mapClientTaskRow(row) : mapTaskRow(row));
 
     res.status(200).json({
       success: true,
@@ -241,7 +273,7 @@ export const getTaskById = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      task: mapTaskRow(result.rows[0]),
+      task: req.user?.role === 'client' ? mapClientTaskRow(result.rows[0]) : mapTaskRow(result.rows[0]),
     });
   } catch (error) {
     console.error('Get task error:', error);
@@ -298,6 +330,25 @@ export const createTask = async (req, res) => {
       });
     }
 
+    const taskToday = getTaskToday();
+    if (!isValidDateOnly(String(dueDate)) || (startDate && !isValidDateOnly(String(startDate)))) {
+      return res.status(400).json({ success: false, message: 'Start and due dates must use YYYY-MM-DD format.' });
+    }
+    if (String(dueDate) < taskToday || (startDate && String(startDate) < taskToday)) {
+      return res.status(400).json({ success: false, message: taskDateValidationMessage });
+    }
+    if (startDate && String(dueDate) < String(startDate)) {
+      return res.status(400).json({ success: false, message: 'Due date must be on or after start date.' });
+    }
+
+    if (!isPersonal && req.user?.role === 'team_lead') {
+      if (!assignedEmployee) return res.status(400).json({ success: false, message: 'Assign the task to an employee in your team.' });
+      const member = await pool.query(`SELECT 1 FROM employees lead JOIN employees member
+        ON member.team_id=lead.team_id OR member.reporting_manager_id=lead.employee_code
+        WHERE lead.user_id=$1 AND (LOWER(member.full_name)=LOWER($2) OR member.employee_code=$2) LIMIT 1`, [req.user.id, String(assignedEmployee).trim()]);
+      if (!member.rowCount) return res.status(403).json({ success: false, message: 'Team leads can assign tasks only to their assigned employees.' });
+    }
+
     let resolvedTaskCode = String(taskId || rawId || '').trim();
     if (resolvedTaskCode) {
       const exists = await pool.query(
@@ -330,7 +381,9 @@ export const createTask = async (req, res) => {
     const dbTeamId = isPersonal ? null : await resolveOptionalUuid('teams', teamId);
     const dbTeamLeadId = isPersonal
       ? selfEmp?.lead_user_id || req.user.id
-      : await resolveTeamLeadUserId(teamLeadId, teamLeadName, req.user?.id);
+      : req.user?.role === 'team_lead'
+        ? req.user.id
+        : await resolveTeamLeadUserId(teamLeadId, teamLeadName, req.user?.id);
 
     if (!dbTeamLeadId) {
       return res.status(400).json({
@@ -492,8 +545,55 @@ export const updateTask = async (req, res) => {
     }
 
     const existing = existingRes.rows[0];
-    if (req.user.role === 'team_lead' && !existing.isPersonal && String(existing.teamLeadId || '') !== String(req.user.id)) return res.status(403).json({ success: false, message: 'Team leads can update only their assigned team tasks.' });
+    if (req.user.role === 'team_lead' && !existing.isPersonal && String(existing.teamLeadId || '') !== String(req.user.id)) {
+      const assignedToTeam = await pool.query(`SELECT 1 FROM employees lead JOIN employees member
+        ON member.team_id=lead.team_id OR member.reporting_manager_id=lead.employee_code
+        WHERE lead.user_id=$1 AND (member.user_id= $2 OR LOWER(member.full_name)=LOWER($3)) LIMIT 1`,
+      [req.user.id, existing.ownerUserId, existing.assignedEmployee || '']);
+      if (!assignedToTeam.rowCount) return res.status(403).json({ success: false, message: 'Team leads can update only their assigned team tasks.' });
+    }
     let body = req.body || {};
+    if (req.user.role === 'team_lead') {
+      const submittedHistory = body.reviewHistory;
+      body = {
+        status: body.status,
+        progress: body.progress,
+      };
+      if (submittedHistory !== undefined) {
+        const currentHistory = Array.isArray(existing.reviewHistory) ? existing.reviewHistory : [];
+        if (!Array.isArray(submittedHistory) || submittedHistory.length !== currentHistory.length + 1 ||
+            JSON.stringify(submittedHistory.slice(0, -1)) !== JSON.stringify(currentHistory)) {
+          return res.status(400).json({ success: false, message: 'A task review must append one decision to the existing review history.' });
+        }
+        const requestedDecision = submittedHistory[submittedHistory.length - 1] || {};
+        const decision = String(requestedDecision.decision || '').trim();
+        const note = String(requestedDecision.note || '').trim();
+        const allowedDecisions = new Set(['In Internal Review', 'Approved Internally', 'Changes Requested']);
+        if (!allowedDecisions.has(decision) || (decision === 'Changes Requested' && note.length < 10)) {
+          return res.status(400).json({ success: false, message: 'Choose a valid review decision and provide meaningful feedback when requesting changes.' });
+        }
+        if ((decision === 'Changes Requested' && STATUS_TO_DB[body.status] !== 'changes_requested') ||
+            (decision === 'Approved Internally' && !['completed', 'client_review'].includes(STATUS_TO_DB[body.status])) ||
+            (decision === 'In Internal Review' && STATUS_TO_DB[body.status] !== 'internal_review')) {
+          return res.status(400).json({ success: false, message: 'Review decision does not match the requested task status.' });
+        }
+        const reviewedAt = new Date().toISOString();
+        body.reviewHistory = [...currentHistory, {
+          id: crypto.randomUUID(),
+          version: requestedDecision.version || 'v1',
+          reviewer: `${req.user.username || 'Team Lead'} (Team Lead)`,
+          decision,
+          note: note || `Moved to ${body.status}.`,
+          timestamp: reviewedAt,
+        }];
+        body.timeline = [
+          ...(Array.isArray(existing.timeline) ? existing.timeline : []),
+          { id: crypto.randomUUID(), text: note || `${req.user.username || 'Team Lead'} moved task to ${body.status}.`, timestamp: reviewedAt },
+        ];
+      } else if (['Completed', 'Changes Requested', 'Client Review'].includes(String(body.status || ''))) {
+        return res.status(400).json({ success: false, message: 'A review decision is required for this task status.' });
+      }
+    }
     if (req.user.role === 'employee') {
       const ownsPersonal = existing.isPersonal && String(existing.ownerUserId || '') === String(req.user.id);
       if (ownsPersonal) {
@@ -514,8 +614,29 @@ export const updateTask = async (req, res) => {
       } else {
         const ownsTask = await pool.query('SELECT 1 FROM employees WHERE user_id=$1 AND LOWER(full_name)=LOWER($2) LIMIT 1', [req.user.id, existing.assignedEmployee]);
         if (!ownsTask.rowCount) return res.status(403).json({ success: false, message: 'Employees can update only tasks assigned to them.' });
-        body = { status: body.status, progress: body.progress, attachments: body.attachments, deliverables: body.deliverables, reviewHistory: body.reviewHistory, timeline: body.timeline };
+        body = { status: body.status, progress: body.progress, attachments: body.attachments, deliverables: body.deliverables, timeline: body.timeline };
       }
+    }
+
+    const today = getTaskToday();
+    for (const field of ['startDate', 'dueDate']) {
+      if (body[field] === undefined || body[field] === null || body[field] === '') continue;
+      if (!isValidDateOnly(String(body[field]))) {
+        return res.status(400).json({ success: false, message: `${field === 'startDate' ? 'Start' : 'Due'} date must use YYYY-MM-DD format.` });
+      }
+      if (String(body[field]) < today) {
+        return res.status(400).json({ success: false, message: taskDateValidationMessage });
+      }
+    }
+    const effectiveStartDate = body.startDate !== undefined ? body.startDate : toIsoDateOnly(existing.startDate);
+    const effectiveDueDate = body.dueDate !== undefined && body.dueDate ? body.dueDate : toIsoDateOnly(existing.dueDate);
+    const assignmentChanged = body.assignedEmployee !== undefined &&
+      String(body.assignedEmployee || '') !== String(existing.assignedEmployee || '');
+    if (assignmentChanged && ((effectiveStartDate && effectiveStartDate < today) || (effectiveDueDate && effectiveDueDate < today))) {
+      return res.status(400).json({ success: false, message: 'A task with a past start or due date cannot be assigned. Update the dates to today or later first.' });
+    }
+    if (effectiveStartDate && effectiveDueDate && effectiveDueDate < effectiveStartDate) {
+      return res.status(400).json({ success: false, message: 'Due date must be on or after start date.' });
     }
 
     const nextTitle =
@@ -592,6 +713,13 @@ export const updateTask = async (req, res) => {
           ? String(body.assignedEmployee)
           : null
         : existing.assignedEmployee;
+
+    if (req.user?.role === 'team_lead' && nextAssignedEmployee) {
+      const member = await pool.query(`SELECT 1 FROM employees lead JOIN employees member
+        ON member.team_id=lead.team_id OR member.reporting_manager_id=lead.employee_code
+        WHERE lead.user_id=$1 AND (LOWER(member.full_name)=LOWER($2) OR member.employee_code=$2) LIMIT 1`, [req.user.id, String(nextAssignedEmployee).trim()]);
+      if (!member.rowCount) return res.status(403).json({ success: false, message: 'Team leads can assign tasks only to their assigned employees.' });
+    }
 
     const nextPriority =
       body.priority !== undefined
@@ -776,6 +904,39 @@ export const updateTask = async (req, res) => {
       success: false,
       message: 'Failed to update task.',
     });
+  }
+};
+
+export const submitClientTaskReview = async (req, res) => {
+  if (req.user?.role !== 'client') return res.status(403).json({ success: false, message: 'Client access is required.' });
+  const decision = String(req.body?.decision || '');
+  const note = String(req.body?.note || '').trim();
+  if (!['approve', 'changes'].includes(decision)) return res.status(400).json({ success: false, message: 'Choose approve or request changes.' });
+  if (decision === 'changes' && note.length < 10) return res.status(400).json({ success: false, message: 'Provide at least 10 characters of feedback when requesting changes.' });
+  try {
+    await ensureTaskExtraColumns();
+    const lookup = String(req.params.id || '').trim();
+    const scope = getTaskScope(req.user);
+    const result = await pool.query(`SELECT task.* FROM tasks task WHERE (task.id::text=$${scope.params.length + 1} OR task."taskId"=$${scope.params.length + 1}) AND ${scope.clause} LIMIT 1`, [...scope.params, lookup]);
+    if (!result.rowCount) return res.status(404).json({ success: false, message: 'Deliverable not found.' });
+    const existing = result.rows[0];
+    if (existing.status !== 'client_review' || !existing.clientApprovalRequired) return res.status(409).json({ success: false, message: 'This deliverable is not awaiting client approval.' });
+    const nextStatus = decision === 'approve' ? 'completed' : 'changes_requested';
+    const timestamp = new Date().toISOString();
+    const history = Array.isArray(existing.reviewHistory) ? existing.reviewHistory : [];
+    const decisionLabel = decision === 'approve' ? 'Approved' : 'Changes Requested';
+    const updated = await pool.query(`UPDATE tasks SET status=$2, progress=$3, "clientChangesRequested"=$4,
+      "reviewHistory"=$5::jsonb, timeline=$6::jsonb, "updatedAt"=NOW()
+      WHERE id=$1 RETURNING *`, [existing.id, nextStatus, decision === 'approve' ? 100 : 65, decision === 'changes',
+      JSON.stringify([...history, { id: crypto.randomUUID(), version: `v${history.length + 1}`, reviewer: `${req.user.username || 'Client'} (Client)`, decision: decisionLabel, note: note || `Approved by ${req.user.username || 'Client'}.`, timestamp }]),
+      JSON.stringify([...(Array.isArray(existing.timeline) ? existing.timeline : []), { id: crypto.randomUUID(), text: decision === 'approve' ? `${req.user.username || 'Client'} approved deliverable (${existing.taskId}); task marked Completed.` : `${req.user.username || 'Client'} requested changes for ${existing.taskId}: ${note}`, timestamp }])]);
+    const task = mapClientTaskRow(updated.rows[0]);
+    recordActivity(req, { module: 'Client Reviews', action: 'client_task_reviewed', entityId: task.id, description: `${req.user.username || 'Client'} marked ${task.id} as ${decisionLabel}.`, oldValue: { status: 'Client Review' }, newValue: { status: task.status, note } });
+    notifyTaskRecipients(task, { type: decision === 'approve' ? 'client_approved' : 'client_changes_requested', title: `Client ${decisionLabel}: ${task.id}`, body: note || `${task.title} was approved by the client.`, module: 'Reviews & Notes', entityId: task.id, targetRoute: 'reviews-reports', excludeUserId: req.user.id, dedupeKey: `client-review:${task.id}:${timestamp}` });
+    return res.json({ success: true, task });
+  } catch (error) {
+    console.error('Client task review error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to save client feedback.' });
   }
 };
 

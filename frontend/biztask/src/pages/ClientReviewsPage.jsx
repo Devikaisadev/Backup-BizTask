@@ -11,6 +11,7 @@ import {
   IconSearch,
 } from '../components/icons/NavIcons';
 import { buildTaskReviewRecords } from '../data/reviewsReportsData';
+import { submitClientTaskReview } from '../services/taskService';
 
 function formatTimestampNow() {
   return new Intl.DateTimeFormat('en-US', {
@@ -34,8 +35,9 @@ export default function ClientReviewsPage({
   onTasksChange,
   onLogActivity,
   onNotifyTeam,
+  apiToken = '',
 }) {
-  const clientId = user?.clientId || 'cli-1';
+  const clientId = user?.clientId || '';
   const companyName = user?.companyName || 'Northstar Retail';
   const clientReviewerName = user?.name || 'Nikhil Malhotra';
 
@@ -46,6 +48,7 @@ export default function ClientReviewsPage({
   const [feedbackText, setFeedbackText] = useState('');
   const [feedbackError, setFeedbackError] = useState('');
   const [notice, setNotice] = useState(null);
+  const [isSavingDecision, setIsSavingDecision] = useState(false);
 
   // Strictly internally-approved / client-visible deliverables
   const clientVisibleReviews = useMemo(() => {
@@ -88,14 +91,14 @@ export default function ClientReviewsPage({
     [clientVisibleReviews, selectedTaskId],
   );
 
-  const handleClientDecision = (decision) => {
-    if (!selectedReview) return;
+  const handleClientDecision = async (decision) => {
+    if (!selectedReview || isSavingDecision) return;
     const task = selectedReview.task;
     if (task.status !== 'Client Review') return;
 
     const trimmed = feedbackText.trim();
-    if ((decision === 'changes' || decision === 'reject') && trimmed.length < 5) {
-      setFeedbackError('Please provide clear feedback when requesting changes or rejecting.');
+    if ((decision === 'changes' || decision === 'reject') && trimmed.length < (apiToken ? 10 : 5)) {
+      setFeedbackError(apiToken ? 'Provide at least 10 characters of feedback when requesting changes.' : 'Please provide clear feedback when requesting changes or rejecting.');
       return;
     }
 
@@ -112,10 +115,16 @@ export default function ClientReviewsPage({
       trimmed ||
       (decision === 'approve' ? `Approved by ${companyName} (${clientReviewerName}).` : '');
 
-    onTasksChange((prev) =>
-      prev.map((t) =>
-        t.id === task.id
-          ? {
+    setIsSavingDecision(true);
+    try {
+      if (apiToken) {
+        const updated = await submitClientTaskReview(apiToken, task.id, { decision: decision === 'approve' ? 'approve' : 'changes', note: noteText });
+        onTasksChange((prev) => prev.map((item) => item.id === updated.id ? updated : item));
+      } else {
+        onTasksChange((prev) =>
+          prev.map((t) =>
+            t.id === task.id
+              ? {
               ...t,
               status: nextStatus,
               progress: decision === 'approve' ? 100 : 65,
@@ -142,10 +151,16 @@ export default function ClientReviewsPage({
                   timestamp: nowLabel,
                 },
               ],
-            }
-          : t,
-      ),
-    );
+                }
+              : t,
+          ),
+        );
+      }
+    } catch (error) {
+      setFeedbackError(error.message || 'Failed to save client feedback.');
+      setIsSavingDecision(false);
+      return;
+    }
 
     onNotifyTeam?.({
       category: decision === 'approve' ? 'Task Approved' : 'Revision Update',
@@ -174,6 +189,7 @@ export default function ClientReviewsPage({
         ? `Approved ${task.id} (${task.title}). Project progress and team queues updated.`
         : `Submitted ${decisionLabel.toLowerCase()} feedback on ${task.id}. Your team has been notified.`,
     );
+    setIsSavingDecision(false);
   };
 
   return (

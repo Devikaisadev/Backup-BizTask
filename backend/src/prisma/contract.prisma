@@ -169,3 +169,54 @@ model Task {
 
   @@map("tasks")
 }
+
+model AttendanceRecord {
+  id                 Uuid      @id
+  employeeCode       String
+  userId             Uuid?
+  attendanceDate     DateString
+  workMode           String    @default("Present")
+  status             String    @default("Present")
+  checkInAt          DateTime?
+  checkOutAt         DateTime?
+  checkInTime        String?
+  checkOutTime       String?
+  gpsLat             Float?
+  gpsLng             Float?
+  gpsAccuracy        Float?
+  distanceMeters     Float?
+  geofenceVerified   Boolean   @default(false)
+  networkVerified    Boolean   @default(false)
+  networkIp          String?
+  networkNote        String?
+  selfieId           String?
+  selfieExpiresAt    DateTime?
+  reportSubmitted    Boolean   @default(false)
+  notes              String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @default(now())
+
+  @@unique([employeeCode, attendanceDate])
+  @@map("attendance_records")
+}
+
+model LeaveWfhRequest {
+  id           Uuid      @id
+  requestCode  String    @unique
+  employeeCode String
+  userId       Uuid?
+  employeeName String
+  department   String?
+  teamName     String?
+  requestType  String
+  startDate    DateString
+  endDate      DateString
+  reason       String
+  status       String    @default("Pending")
+  reviewedBy   String?
+  reviewNote   String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @default(now())
+
+  @@map("leave_wfh_requests")
+}

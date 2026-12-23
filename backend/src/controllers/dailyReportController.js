@@ -38,14 +38,25 @@ const toDateOnly = (val) => {
   return `${y}-${m}-${d}`;
 };
 
-const mapReportRow = (row) => ({
+const toIndiaDateOnly = (val) => {
+  if (!val) return null;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date(val));
+  const value = Object.fromEntries(parts.map(({ type, value: part }) => [type, part]));
+  return `${value.year}-${value.month}-${value.day}`;
+};
+
+const mapReportRow = (row) => {
+  const submittedAt = row.submitted_at ? new Date(row.submitted_at).toISOString() : null;
+  return {
   id: row.report_id,
   dbId: row.id,
   employeeId: row.employee_code,
   employeeName: row.employee_name,
   department: row.department || '',
   teamName: row.team_name || '',
-  reportDate: toDateOnly(row.report_date),
+  reportDate: toIndiaDateOnly(submittedAt) || toDateOnly(row.report_date),
   completedTasks: Array.isArray(row.completed_tasks) ? row.completed_tasks : [],
   completedActivities: Array.isArray(row.completed_activities) ? row.completed_activities : [],
   workInProgress: row.work_in_progress || '',
@@ -54,8 +65,9 @@ const mapReportRow = (row) => ({
   additionalNotes: row.additional_notes || '',
   attachments: Array.isArray(row.attachments) ? row.attachments : [],
   status: row.status || 'Submitted',
-  submittedAt: row.submitted_at ? new Date(row.submitted_at).toISOString() : null,
-});
+  submittedAt,
+  };
+};
 
 const resolveEmployeeContext = async (userId) => {
   const res = await pool.query(
@@ -104,7 +116,6 @@ export const submitDailyReport = async (req, res) => {
     if (!ctx) return res.status(404).json({ success: false, message: 'User not found.' });
 
     const {
-      reportDate,
       completedTasks = [],
       completedActivities = [],
       workInProgress = '',
@@ -113,11 +124,6 @@ export const submitDailyReport = async (req, res) => {
       additionalNotes = '',
       attachments = [],
     } = req.body || {};
-
-    const cleanDate = String(reportDate || '').trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
-      return res.status(400).json({ success: false, message: 'Valid report date (YYYY-MM-DD) is required.' });
-    }
 
     const hasContent =
       (Array.isArray(completedTasks) && completedTasks.length > 0) ||
@@ -132,37 +138,27 @@ export const submitDailyReport = async (req, res) => {
       });
     }
 
-    const existing = await pool.query(
-      `SELECT 1 FROM daily_work_reports WHERE employee_code = $1 AND report_date = $2 LIMIT 1`,
-      [ctx.employeeCode, cleanDate],
-    );
-    if (existing.rowCount > 0) {
-      return res.status(409).json({
-        success: false,
-        message: `A Daily Work Report for ${cleanDate} has already been submitted.`,
-      });
-    }
-
-    const reportId = `DWR-${cleanDate.replace(/-/g, '')}-${ctx.employeeCode}`;
     const insertRes = await pool.query(
-      `INSERT INTO daily_work_reports (
+      `WITH submission AS (SELECT clock_timestamp() AS submitted_at)
+      INSERT INTO daily_work_reports (
         id, report_id, employee_code, user_id, employee_name, department, team_name,
         report_date, completed_tasks, completed_activities, work_in_progress,
         progress_updates, challenges, additional_notes, attachments, status, submitted_at
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8,
-        $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15::jsonb, 'Submitted', NOW()
       )
+      SELECT $1,
+        'DWR-' || TO_CHAR((submission.submitted_at AT TIME ZONE 'Asia/Kolkata')::date, 'YYYYMMDD') || '-' || $2,
+        $2, $3, $4, $5, $6,
+        (submission.submitted_at AT TIME ZONE 'Asia/Kolkata')::date,
+        $7::jsonb, $8::jsonb, $9, $10, $11, $12, $13::jsonb, 'Submitted', submission.submitted_at
+      FROM submission
       RETURNING *`,
       [
         crypto.randomUUID(),
-        reportId,
         ctx.employeeCode,
         ctx.userId,
         ctx.fullName,
         ctx.department,
         ctx.teamName,
-        cleanDate,
         JSON.stringify(Array.isArray(completedTasks) ? completedTasks : []),
         JSON.stringify(Array.isArray(completedActivities) ? completedActivities : []),
         String(workInProgress || '').trim(),
@@ -173,35 +169,38 @@ export const submitDailyReport = async (req, res) => {
       ],
     );
 
-    // Unlock attendance check-out for this date
+    const report = mapReportRow(insertRes.rows[0]);
+
+    // Unlock attendance check-out for the server-recorded India submission date.
     await pool.query(
       `UPDATE attendance_records
        SET report_submitted = TRUE, updated_at = NOW()
-       WHERE employee_code = $1 AND attendance_date = $2`,
-      [ctx.employeeCode, cleanDate],
+      WHERE employee_code = $1 AND attendance_date = $2`,
+      [ctx.employeeCode, report.reportDate],
     ).catch(() => {});
 
     await awardPerformancePoints({
       employeeCode: ctx.employeeCode,
       userId: ctx.userId,
       category: 'daily_report',
-      eventKey: `daily_report:${ctx.employeeCode}:${cleanDate}`,
-      description: `Submitted Daily Work Report for ${cleanDate}`,
+      eventKey: `daily_report:${ctx.employeeCode}:${report.reportDate}`,
+      description: `Submitted Daily Work Report for ${report.reportDate}`,
     }).catch(() => {});
 
     recordActivity(req, {
       module: 'Daily Work Reports',
       action: 'submit_daily_report',
-      entityId: reportId,
-      description: `Submitted Daily Work Report for ${cleanDate}.`,
+      entityId: report.id,
+      description: `Submitted Daily Work Report for ${report.reportDate}.`,
     });
 
     return res.status(201).json({
       success: true,
       message: 'Daily Work Report submitted. Check-out is now unlocked.',
-      report: mapReportRow(insertRes.rows[0]),
+      report,
     });
   } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ success: false, message: 'A Daily Work Report has already been submitted for today (India time).' });
     console.error('Submit daily report error:', error);
     return res.status(500).json({ success: false, message: 'Failed to submit daily work report.' });
   }
@@ -213,8 +212,16 @@ export const listDailyReports = async (req, res) => {
   }
   try {
     await initializeDailyReportsTable();
+    const isTeamLead = req.user.role === 'team_lead';
     const result = await pool.query(
-      `SELECT * FROM daily_work_reports ORDER BY report_date DESC, submitted_at DESC LIMIT 200`,
+      `SELECT report.* FROM daily_work_reports report
+       WHERE ($1::boolean=FALSE OR report.employee_code IN (
+         SELECT member.employee_code FROM employees lead
+         JOIN employees member ON member.team_id=lead.team_id OR member.reporting_manager_id=lead.employee_code
+         WHERE lead.user_id=$2 AND member.user_id IS DISTINCT FROM lead.user_id
+       ))
+       ORDER BY report.report_date DESC, report.submitted_at DESC LIMIT 200`,
+      [isTeamLead, req.user.id],
     );
     return res.json({
       success: true,

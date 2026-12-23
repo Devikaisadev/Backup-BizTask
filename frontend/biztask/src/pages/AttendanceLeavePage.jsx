@@ -25,6 +25,7 @@ import {
 } from '../data/attendanceData';
 import { EMPLOYEE_DEPARTMENTS } from '../data/employeeManagementData';
 import { resolveTeamLeadScope } from '../data/teamManagementData';
+import { exportAttendanceReport, fetchAuthorizedAttendance, reviewLeaveRequest } from '../services/attendanceService';
 
 function formatTimestampNow() {
   return new Intl.DateTimeFormat('en-US', {
@@ -47,6 +48,7 @@ export default function AttendanceLeavePage({
   attendanceRecords,
   leaveRequests,
   currentUser,
+  authToken = '',
   onAttendanceRecordsChange,
   onLeaveRequestsChange,
 }) {
@@ -197,10 +199,37 @@ export default function AttendanceLeavePage({
     setPendingRequestAction({ request, action: 'approve', confirmedConflicts });
   };
 
-  const handleConfirmRequestDecision = (request, action, decisionReason) => {
+  const handleConfirmRequestDecision = async (request, action, decisionReason) => {
     const nowLabel = formatTimestampNow();
     const reviewer = currentUser?.name || 'Aarav Mehta';
     const nextStatus = action === 'approve' ? 'Approved' : 'Rejected';
+
+    if (authToken) {
+      try {
+        const savedRequest = await reviewLeaveRequest(authToken, request.id, {
+          status: nextStatus,
+          reviewNote: decisionReason || '',
+        });
+        onLeaveRequestsChange((prev) => prev.map((item) => item.id === request.id ? { ...item, ...savedRequest } : item));
+        if (action === 'approve') {
+          const fresh = await fetchAuthorizedAttendance(authToken);
+          onAttendanceRecordsChange((prev) => {
+            const next = { ...prev };
+            (fresh.records || []).forEach((record) => {
+              const key = `${record.employeeId}_${record.date}`;
+              next[key] = { ...(next[key] || {}), ...record, key };
+            });
+            return next;
+          });
+        }
+        setFeedback(`${action === 'approve' ? 'Approved' : 'Rejected'} ${request.employeeName}'s ${request.requestType} request.`);
+        setPendingRequestAction(null);
+        return;
+      } catch (error) {
+        setFeedback(error.message || 'Unable to save the request decision.');
+        return;
+      }
+    }
 
     onLeaveRequestsChange((prev) =>
       prev.map((r) =>
@@ -281,10 +310,17 @@ export default function AttendanceLeavePage({
     setPendingRequestAction(null);
   };
 
-  const handleExportDemo = (spec) => {
-    setFeedback(
-      `Demo Export Prepared (${spec.format.toUpperCase()}): ${spec.period === 'weekly' ? 'Weekly' : 'Monthly'} attendance report (${spec.startDate} to ${spec.endDate}) for ${spec.scopeCount} employee${spec.scopeCount === 1 ? '' : 's'}. Backend ExcelJS / PDFKit endpoint required for file download.`,
-    );
+  const handleExportDemo = async (spec) => {
+    if (!authToken) {
+      setFeedback('Sign in to export attendance reports.');
+      return;
+    }
+    try {
+      await exportAttendanceReport(authToken, spec);
+      setFeedback(`${spec.format.toUpperCase()} attendance report downloaded.`);
+    } catch (error) {
+      setFeedback(error.message || 'Unable to export attendance report.');
+    }
   };
 
   return (

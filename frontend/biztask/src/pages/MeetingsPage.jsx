@@ -65,7 +65,7 @@ export default function MeetingsPage({
   const empId = currentUser?.linkedEmployeeId || 'EMP-1021';
   const empName = currentUser?.name || 'Karan Nair';
   const empTeamId = currentUser?.teamId || 'team-1';
-  const clientId = currentUser?.clientId || 'cli-1';
+  const clientId = currentUser?.clientId || '';
 
   const tlScope = useMemo(
     () =>

@@ -14,10 +14,16 @@ const init = () => (initialized ||= pool.query(`
 `));
 const validEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
-export const listClientRecords = async (_req, res) => {
+export const listClientRecords = async (req, res) => {
   try {
     await init();
-    const result = await pool.query('SELECT id, record_type, payload, deleted FROM client_management_records');
+    const scoped = req.user?.role === 'team_lead';
+    const isClient = req.user?.role === 'client';
+    const result = await pool.query(`SELECT record.id, record.record_type, record.payload, record.deleted FROM client_management_records record
+      WHERE ${isClient ? `(record.record_type='client' AND LOWER(record.payload->>'email')=LOWER((SELECT email FROM users WHERE id=$1)))` : scoped ? `(record.record_type <> 'client' OR EXISTS (
+        SELECT 1 FROM tasks task WHERE task."teamLeadId"=$1 AND (task."clientCode"=record.id OR task."clientId"::text=record.id OR LOWER(task."clientName")=LOWER(record.payload->>'companyName'))
+      ) OR record.payload->>'assignedTeamId' IN (SELECT employee.team_id FROM employees employee WHERE employee.user_id=$1))` : 'TRUE'}
+      ORDER BY record.id`, scoped || isClient ? [req.user.id] : []);
     return res.json({ success: true, records: result.rows.map((row) => ({ id: row.id, type: row.record_type, payload: row.payload, deleted: row.deleted })) });
   } catch (error) {
     console.error('List client records error:', error);

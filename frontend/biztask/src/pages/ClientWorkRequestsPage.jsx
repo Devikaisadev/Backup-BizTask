@@ -13,6 +13,7 @@ import {
   IconTrash,
 } from '../components/icons/NavIcons';
 import { CLIENT_PROJECTS_MOCK } from '../data/clientManagementData';
+import { createClientWorkRequest } from '../services/clientWorkRequestService';
 
 function formatFileSize(bytes) {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`;
@@ -28,11 +29,13 @@ function formatFileSize(bytes) {
 export default function ClientWorkRequestsPage({
   user,
   workRequests = [],
+  tasks = [],
   onWorkRequestsChange,
   onLogActivity,
   onNotifyAdmins,
+  apiToken = '',
 }) {
-  const clientId = user?.clientId || 'cli-1';
+  const clientId = user?.clientId || '';
   const companyName = user?.companyName || 'Northstar Retail';
 
   const [statusFilter, setStatusFilter] = useState('all');
@@ -41,8 +44,13 @@ export default function ClientWorkRequestsPage({
 
   // Form state
   const clientProjects = useMemo(
-    () => CLIENT_PROJECTS_MOCK.filter((p) => p.clientId === clientId),
-    [clientId],
+    () => {
+      const projectMap = new Map();
+      tasks.filter((task) => task.clientId === clientId && task.projectId && task.projectName)
+        .forEach((task) => projectMap.set(task.projectId, { id: task.projectId, name: task.projectName, clientId }));
+      return projectMap.size ? [...projectMap.values()] : CLIENT_PROJECTS_MOCK.filter((project) => project.clientId === clientId);
+    },
+    [clientId, tasks],
   );
   const [title, setTitle] = useState('');
   const [projectId, setProjectId] = useState(() => clientProjects[0]?.id || '');
@@ -52,6 +60,7 @@ export default function ClientWorkRequestsPage({
   const [attachments, setAttachments] = useState([]);
   const [errors, setErrors] = useState({});
   const [notice, setNotice] = useState(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const myRequests = useMemo(
     () => workRequests.filter((r) => r.clientId === clientId),
@@ -80,7 +89,7 @@ export default function ClientWorkRequestsPage({
     });
   }, [myRequests, statusFilter, searchQuery]);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const nextErrors = {};
     if (!title.trim()) nextErrors.title = 'Request title is required.';
@@ -117,12 +126,21 @@ export default function ClientWorkRequestsPage({
       linkedTaskId: null,
     };
 
-    onWorkRequestsChange((prev) => [newReq, ...prev]);
+    setIsSubmitting(true);
+    let savedReq = newReq;
+    try {
+      if (apiToken) savedReq = await createClientWorkRequest(apiToken, newReq);
+    } catch (error) {
+      setNotice(error.message || 'Failed to submit work request.');
+      setIsSubmitting(false);
+      return;
+    }
+    onWorkRequestsChange((prev) => [savedReq, ...prev.filter((request) => request.id !== savedReq.id)]);
 
     onNotifyAdmins?.({
       category: 'Work Request',
-      title: `New client work request: ${newReq.id}`,
-      detail: `${companyName} submitted "${newReq.title}" for Admin/Super Admin approval.`,
+      title: `New client work request: ${savedReq.id}`,
+      detail: `${companyName} submitted "${savedReq.title}" for Admin/Super Admin approval.`,
       moduleRouteId: 'tasks',
       relatedRecordId: newReq.id,
       iconName: 'tasks',
@@ -132,8 +150,8 @@ export default function ClientWorkRequestsPage({
       module: 'Task Management',
       moduleRouteId: 'tasks',
       activityType: 'Client Work Request',
-      actionDescription: `${companyName} submitted work request ${newReq.id} ("${newReq.title}") for Admin approval.`,
-      relatedEntityId: newReq.id,
+      actionDescription: `${companyName} submitted work request ${savedReq.id} ("${savedReq.title}") for Admin approval.`,
+      relatedEntityId: savedReq.id,
       outcome: 'Success',
     });
 
@@ -143,8 +161,9 @@ export default function ClientWorkRequestsPage({
     setErrors({});
     setIsDrawerOpen(false);
     setNotice(
-      `Work request ${newReq.id} submitted. Status is Pending Approval until Super Admin or Admin assigns it to your team.`,
+      `Work request ${savedReq.id} submitted. Status is Pending Approval until Super Admin or Admin assigns it to your team.`,
     );
+    setIsSubmitting(false);
   };
 
   return (
@@ -485,7 +504,7 @@ export default function ClientWorkRequestsPage({
                   type="submit"
                   className="h-[36px] rounded-[24px] bg-[#292929] px-5 text-[12px] font-medium text-white hover:bg-[#3A3A3A] cursor-pointer"
                 >
-                  Submit Request
+                  {isSubmitting ? 'Submitting...' : 'Submit Request'}
                 </button>
               </div>
             </form>

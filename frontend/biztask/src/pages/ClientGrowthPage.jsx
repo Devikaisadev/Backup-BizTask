@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import ClientGrowthChart from '../components/clients/ClientGrowthChart';
 import KpiCard from '../components/dashboard/KpiCard';
 import StatusBadge from '../components/dashboard/StatusBadge';
 import { IconGrowthAnalytics } from '../components/icons/NavIcons';
 import { CLIENT_GROWTH_MOCK } from '../data/clientManagementData';
+import { fetchGrowthAnalytics } from '../services/growthAnalyticsService';
 
 const PERIODS = [
   { id: 'month', label: 'Month' },
@@ -31,18 +32,31 @@ function computeGrowthSummary(baseline, current, unit) {
 export default function ClientGrowthPage({
   user,
   clientMetrics = [],
+  apiToken = '',
 }) {
-  const clientId = user?.clientId || 'cli-1';
+  const clientId = user?.clientId || '';
   const companyName = user?.companyName || 'Northstar Retail';
   const [period, setPeriod] = useState('month');
+  const [apiAnalytics, setApiAnalytics] = useState(null);
 
-  const baseMock = CLIENT_GROWTH_MOCK[clientId] || null;
+  useEffect(() => {
+    if (!apiToken) return undefined;
+    let cancelled = false;
+    fetchGrowthAnalytics(apiToken).then((result) => {
+      if (!cancelled) setApiAnalytics(result);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [apiToken]);
+
+  const baseMock = apiAnalytics ? null : CLIENT_GROWTH_MOCK[clientId] || null;
   const periodChart = baseMock?.periods?.[period] || null;
 
   const recordedMetrics = useMemo(
-    () => clientMetrics.filter((m) => m.clientId === clientId),
-    [clientMetrics, clientId],
+    () => apiAnalytics ? [] : clientMetrics.filter((m) => m.clientId === clientId),
+    [apiAnalytics, clientMetrics, clientId],
   );
+  const liveProjects = apiAnalytics?.projects || [];
+  const liveSummary = apiAnalytics?.summary;
 
   return (
     <div className="flex flex-col gap-[16px] min-w-0">
@@ -85,6 +99,13 @@ export default function ClientGrowthPage({
       </section>
 
       {/* Summary KPI Cards */}
+      {liveSummary && (
+        <section aria-label="Live client project summary" className="grid grid-cols-1 min-[360px]:grid-cols-3 gap-[16px]">
+          <KpiCard title="Active Projects" value={liveProjects.filter((project) => project.status !== 'Completed').length} subtitle="From your current task records" tone="blue" icon={<IconGrowthAnalytics className="w-[18px] h-[18px]" />} />
+          <KpiCard title="Completed Tasks" value={liveSummary.completedTasks || 0} subtitle={`${liveSummary.totalTasks || 0} total tasks`} tone="green" icon={<IconGrowthAnalytics className="w-[18px] h-[18px]" />} />
+          <KpiCard title="Task Completion" value={`${liveSummary.taskCompletionRate || 0}%`} subtitle="Across your projects" tone="lavender" icon={<IconGrowthAnalytics className="w-[18px] h-[18px]" />} />
+        </section>
+      )}
       {baseMock?.summary ? (
         <section
           aria-label="Client growth summary cards"
@@ -114,8 +135,27 @@ export default function ClientGrowthPage({
         </section>
       ) : null}
 
+      {apiAnalytics && (
+        <section className="rounded-[16px] border border-[#E4E1E0] bg-white p-4 space-y-3">
+          <div>
+            <h3 className="text-[15px] font-semibold text-[#292929]">Live Project Progress</h3>
+            <p className="text-[11px] text-[#666662]">Project status calculated from database task records.</p>
+          </div>
+          {liveProjects.length ? liveProjects.map((project) => (
+            <div key={project.id} className="rounded-[12px] border border-[#E4E1E0] bg-[#F8F8F6] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <span className="font-semibold text-[#292929]">{project.name}</span>
+                <StatusBadge label={project.status} />
+              </div>
+              <p className="mt-1 text-[11px] text-[#666662]">{project.completedTasks} of {project.totalTasks} tasks completed</p>
+              <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E4E1E0]"><div className="h-full rounded-full bg-[#292929]" style={{ width: `${project.progress}%` }} /></div>
+            </div>
+          )) : <p className="text-[12px] text-[#666662]">No project task records are available yet.</p>}
+        </section>
+      )}
+
       {/* Native Canvas Chart for Selected Period */}
-      {periodChart ? (
+      {periodChart && !apiAnalytics ? (
         <ClientGrowthChart
           title={periodChart.title}
           rangeLabel={periodChart.rangeLabel}

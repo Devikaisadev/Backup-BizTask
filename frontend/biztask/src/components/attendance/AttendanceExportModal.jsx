@@ -4,8 +4,7 @@ import { EMPLOYEE_DEPARTMENTS } from '../../data/employeeManagementData';
 import { IconClose, IconUpload } from '../icons/NavIcons';
 
 /**
- * Attendance Export Report modal prepared for backend ExcelJS (.xlsx) and PDFKit (.pdf) endpoints.
- * Uses clearly labeled demo preview state; no report-generation libraries installed in frontend.
+ * Attendance Export Report modal for backend ExcelJS (.xlsx) and PDFKit (.pdf) downloads.
  */
 export default function AttendanceExportModal({
   isOpen,
@@ -109,7 +108,7 @@ function AttendanceExportModalContent({ employees, teams, onClose, onExportDemo 
           <div>
             <h3 className="text-[17px] font-semibold text-[#292929]">Export Attendance Report</h3>
             <p className="mt-0.5 text-[12px] text-[#666662]">
-              Prepared for backend ExcelJS (.xlsx) and PDFKit (.pdf) report generation.
+              Download an attendance report for the selected period and employee scope.
             </p>
           </div>
           <button
@@ -251,8 +250,8 @@ function AttendanceExportModalContent({ employees, teams, onClose, onExportDemo 
           <span className="block text-[12px] font-medium text-[#292929] mb-1.5">Export Format</span>
           <div className="grid grid-cols-2 gap-2.5">
             {[
-              { id: 'xlsx', title: 'Excel (.xlsx)', subtitle: 'Backend ExcelJS Workbook' },
-              { id: 'pdf', title: 'PDF (.pdf)', subtitle: 'Backend PDFKit Summary' },
+              { id: 'xlsx', title: 'Excel (.xlsx)', subtitle: 'Spreadsheet report' },
+              { id: 'pdf', title: 'PDF (.pdf)', subtitle: 'Printable report' },
             ].map((opt) => (
               <button
                 key={opt.id}
@@ -276,8 +275,7 @@ function AttendanceExportModalContent({ employees, teams, onClose, onExportDemo 
         {error && <p className="text-[11px] text-[#8E2A2A]">{error}</p>}
 
         <div className="rounded-[12px] border border-[#E4E1E0] bg-[#F8F8F6] px-3.5 py-2.5 text-[11px] text-[#52524E]">
-          Demo Mode: Triggers a simulated backend export request preview (`ExcelJS` / `PDFKit` stream
-          will download actual files once connected).
+          The report will download using the selected format and filters.
         </div>
 
         <div className="flex items-center justify-end gap-2 pt-1">

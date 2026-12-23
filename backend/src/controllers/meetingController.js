@@ -15,6 +15,13 @@ import {
 
 let initialized;
 const initializeMeetingTables = () => (initialized ||= pool.query(`
+  CREATE TABLE IF NOT EXISTS client_management_records (
+    id TEXT PRIMARY KEY,
+    record_type TEXT NOT NULL CHECK (record_type IN ('client', 'onboarding')),
+    payload JSONB NOT NULL,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
   CREATE TABLE IF NOT EXISTS meetings (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -136,14 +143,41 @@ const writeMeeting = async (meeting, ignoreId = '', isCreate = false) => {
   } finally { db.release(); await releaseMeetingLock(lockDate, lockValue); }
 };
 
-export const getMeetings = async (_req, res) => {
+const teamLeadMeetingScope = (user) => `(
+  meetings.team_id IN (SELECT lead.team_id FROM employees lead WHERE lead.user_id='${String(user.id).replace(/'/g, "''")}'::uuid AND lead.team_id IS NOT NULL)
+  OR meetings.participant_ids && ARRAY(SELECT member.employee_code FROM employees lead JOIN employees member ON member.team_id=lead.team_id WHERE lead.user_id='${String(user.id).replace(/'/g, "''")}'::uuid)
+)`;
+
+const clientMeetingId = async (userId) => {
+  const result = await pool.query(`SELECT record.id FROM client_management_records record JOIN users ON LOWER(record.payload->>'email')=LOWER(users.email)
+    WHERE users.id=$1 AND record.record_type='client' AND record.deleted=FALSE LIMIT 1`, [userId]);
+  return result.rows[0]?.id || null;
+};
+
+const findMeetingForUser = async (id, user) => {
+  if (user?.role === 'team_lead') return pool.query(`SELECT * FROM meetings WHERE id=$1 AND ${teamLeadMeetingScope(user)}`, [id]);
+  if (user?.role === 'client') {
+    const clientId = await clientMeetingId(user.id);
+    if (!clientId) return { rowCount: 0, rows: [] };
+    return pool.query("SELECT * FROM meetings WHERE id=$1 AND client_id=$2 AND meeting_type='Client'", [id, clientId]);
+  }
+  return pool.query('SELECT * FROM meetings WHERE id=$1', [id]);
+};
+
+export const getMeetings = async (req, res) => {
   try {
     await initializeMeetingTables();
-    const cached = await getMeetingCache('all');
+    const scoped = req.user?.role === 'team_lead' || req.user?.role === 'client';
+    const cached = scoped ? null : await getMeetingCache('all');
     if (cached) return res.json({ success: true, meetings: cached });
-    const result = await pool.query('SELECT * FROM meetings ORDER BY meeting_date, start_time');
+    let result;
+    if (req.user?.role === 'team_lead') result = await pool.query(`SELECT * FROM meetings WHERE ${teamLeadMeetingScope(req.user)} ORDER BY meeting_date, start_time`);
+    else if (req.user?.role === 'client') {
+      const clientId = await clientMeetingId(req.user.id);
+      result = clientId ? await pool.query("SELECT * FROM meetings WHERE client_id=$1 AND meeting_type='Client' ORDER BY meeting_date,start_time", [clientId]) : { rows: [] };
+    } else result = await pool.query('SELECT * FROM meetings ORDER BY meeting_date,start_time');
     const meetings = result.rows.map(mapMeeting);
-    await setMeetingCache('all', meetings);
+    if (!scoped) await setMeetingCache('all', meetings);
     return res.json({ success: true, meetings });
   } catch (error) {
     console.error('Get meetings error:', error);
@@ -154,12 +188,13 @@ export const getMeetings = async (_req, res) => {
 export const getMeeting = async (req, res) => {
   try {
     await initializeMeetingTables();
-    const cached = await getMeetingCache(`id:${req.params.id}`);
+    const scoped = req.user?.role === 'team_lead';
+    const cached = scoped ? null : await getMeetingCache(`id:${req.params.id}`);
     if (cached) return res.json({ success: true, meeting: cached });
-    const result = await pool.query('SELECT * FROM meetings WHERE id=$1', [req.params.id]);
+    const result = await findMeetingForUser(req.params.id, req.user);
     if (!result.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
     const meeting = mapMeeting(result.rows[0]);
-    await setMeetingCache(`id:${req.params.id}`, meeting);
+    if (!scoped) await setMeetingCache(`id:${req.params.id}`, meeting);
     return res.json({ success: true, meeting });
   } catch (error) {
     console.error('Get meeting error:', error);
@@ -167,20 +202,23 @@ export const getMeeting = async (req, res) => {
   }
 };
 
-export const getMeetingDashboardMetrics = async (_req, res) => {
+export const getMeetingDashboardMetrics = async (req, res) => {
   try {
     await initializeMeetingTables();
-    const cached = await getMeetingCache('dashboard');
+    const scoped = req.user?.role === 'team_lead';
+    const isClient = req.user?.role === 'client';
+    const cached = scoped || isClient ? null : await getMeetingCache('dashboard');
     if (cached) return res.json({ success: true, metrics: cached });
+    const clientId = isClient ? await clientMeetingId(req.user.id) : null;
     const result = await pool.query(`
       SELECT COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE status IN ('Scheduled','Rescheduled') AND meeting_date >= CURRENT_DATE)::int AS upcoming,
         COUNT(*) FILTER (WHERE status='Completed')::int AS completed,
         COUNT(*) FILTER (WHERE status='Cancelled')::int AS cancelled
-      FROM meetings
-    `);
+      FROM meetings${scoped ? ` WHERE ${teamLeadMeetingScope(req.user)}` : isClient ? " WHERE client_id=$1 AND meeting_type='Client'" : ''}
+    `, isClient ? [clientId || ''] : []);
     const metrics = result.rows[0];
-    await setMeetingCache('dashboard', metrics);
+    if (!scoped && !isClient) await setMeetingCache('dashboard', metrics);
     return res.json({ success: true, metrics });
   } catch (error) {
     console.error('Meeting dashboard metrics error:', error);
@@ -189,11 +227,16 @@ export const getMeetingDashboardMetrics = async (_req, res) => {
 };
 
 export const createMeeting = async (req, res) => {
+  if (req.user?.role === 'client') return res.status(403).json({ success: false, message: 'Clients can view their scheduled meetings but cannot create organization meetings.' });
   const meeting = { ...req.body, status: 'Scheduled' };
   if (!meeting.id) meeting.id = `MTG-${crypto.randomUUID()}`;
   if (!validMeeting(meeting)) return res.status(400).json({ success: false, message: 'Meeting details are invalid.' });
   try {
     await initializeMeetingTables();
+    if (req.user?.role === 'team_lead') {
+      const allowedTeam = await pool.query('SELECT 1 FROM employees WHERE user_id=$1 AND team_id=$2 LIMIT 1', [req.user.id, String(meeting.teamId || '')]);
+      if (!allowedTeam.rowCount) return res.status(403).json({ success: false, message: 'Team leads can schedule meetings only for their assigned team.' });
+    }
     const saved = await writeMeeting(meeting, '', true);
     recordActivity(req, {
       module: 'Meetings', action: 'meeting_created', entityId: saved.id,
@@ -213,11 +256,17 @@ export const createMeeting = async (req, res) => {
 };
 
 export const updateMeeting = async (req, res) => {
+  if (req.user?.role === 'client') return res.status(403).json({ success: false, message: 'Clients cannot modify scheduled meetings.' });
   const meeting = { ...req.body, id: req.params.id };
   if (!validMeeting(meeting)) return res.status(400).json({ success: false, message: 'Meeting details are invalid.' });
   try {
     await initializeMeetingTables();
-    const previousResult = await pool.query('SELECT * FROM meetings WHERE id=$1', [meeting.id]);
+    const previousResult = await findMeetingForUser(meeting.id, req.user);
+    if (req.user?.role === 'team_lead' && !previousResult.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
+    if (req.user?.role === 'team_lead') {
+      const allowedTeam = await pool.query('SELECT 1 FROM employees WHERE user_id=$1 AND team_id=$2 LIMIT 1', [req.user.id, String(meeting.teamId || '')]);
+      if (!allowedTeam.rowCount) return res.status(403).json({ success: false, message: 'Meeting must remain within your assigned team.' });
+    }
     const saved = await writeMeeting(meeting, meeting.id);
     recordActivity(req, {
       module: 'Meetings', action: previousResult.rowCount ? 'meeting_updated' : 'meeting_created', entityId: saved.id,
@@ -238,9 +287,11 @@ export const updateMeeting = async (req, res) => {
 };
 
 export const deleteMeeting = async (req, res) => {
+  if (req.user?.role === 'client') return res.status(403).json({ success: false, message: 'Clients cannot delete scheduled meetings.' });
   try {
     await initializeMeetingTables();
-    const previous = await pool.query('SELECT title, meeting_date, status FROM meetings WHERE id=$1', [req.params.id]);
+    const previous = await findMeetingForUser(req.params.id, req.user);
+    if (req.user?.role === 'team_lead' && !previous.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
     const result = await pool.query('DELETE FROM meetings WHERE id=$1 RETURNING id', [req.params.id]);
     if (!result.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
     await removeMeetingReminder(req.params.id);
@@ -262,11 +313,12 @@ export const deleteMeeting = async (req, res) => {
 };
 
 export const updateMeetingStatus = async (req, res) => {
+  if (req.user?.role === 'client') return res.status(403).json({ success: false, message: 'Clients cannot modify scheduled meetings.' });
   const status = String(req.body?.status || '');
   if (!['Scheduled', 'Rescheduled', 'Completed', 'Cancelled'].includes(status)) return res.status(400).json({ success: false, message: 'Invalid meeting status.' });
   try {
     await initializeMeetingTables();
-    const existing = await pool.query('SELECT * FROM meetings WHERE id=$1', [req.params.id]);
+    const existing = await findMeetingForUser(req.params.id, req.user);
     if (!existing.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
     const next = { ...mapMeeting(existing.rows[0]), status };
     const meeting = await writeMeeting(next, next.id);
@@ -290,12 +342,13 @@ export const updateMeetingStatus = async (req, res) => {
 };
 
 export const updateMeetingParticipants = async (req, res) => {
+  if (req.user?.role === 'client') return res.status(403).json({ success: false, message: 'Clients cannot modify meeting participants.' });
   const action = req.body?.action;
   const participantIds = Array.isArray(req.body?.participantIds) ? req.body.participantIds.map(String) : [];
   if (!['add', 'remove'].includes(action) || !participantIds.length) return res.status(400).json({ success: false, message: 'Specify add/remove and participantIds.' });
   try {
     await initializeMeetingTables();
-    const result = await pool.query('SELECT * FROM meetings WHERE id=$1', [req.params.id]);
+    const result = await findMeetingForUser(req.params.id, req.user);
     if (!result.rowCount) return res.status(404).json({ success: false, message: 'Meeting not found.' });
     const meeting = mapMeeting(result.rows[0]);
     meeting.participantIds = action === 'add'

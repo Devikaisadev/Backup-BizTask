@@ -94,3 +94,30 @@ export const reviewLeaveRequest = async (token, requestId, payload) => {
   }
   return data.request;
 };
+
+export const exportAttendanceReport = async (token, spec) => {
+  const params = new URLSearchParams({
+    startDate: spec.startDate,
+    endDate: spec.endDate,
+    department: spec.department,
+    teamId: spec.teamId,
+    employeeId: spec.employeeId,
+    format: spec.format,
+  });
+  const response = await fetch(`${API_BASE_URL}/attendance/export?${params}`, {
+    headers: headers(token),
+  });
+  if (!response.ok) {
+    const data = await parseJsonSafe(response);
+    throw new Error(data.message || 'Failed to export attendance report.');
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `attendance-${spec.startDate}-to-${spec.endDate}.${spec.format}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+};

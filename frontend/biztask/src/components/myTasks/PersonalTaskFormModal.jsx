@@ -1,6 +1,11 @@
 import { useState } from 'react';
 import { IconClose } from '../icons/NavIcons';
 
+const getLocalToday = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
+
 const PERSONAL_CATEGORIES = ['General', 'Deep Work', 'Follow-up', 'Learning', 'Admin'];
 const PRIORITIES = ['High', 'Medium', 'Low'];
 
@@ -25,7 +30,7 @@ export default function PersonalTaskFormModal({
 }
 
 function PersonalTaskFormContent({ editingTask, onClose, onSave, submitting }) {
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalToday();
   const [title, setTitle] = useState(editingTask?.title || '');
   const [description, setDescription] = useState(editingTask?.description || '');
   const [priority, setPriority] = useState(editingTask?.priority || 'Medium');
@@ -42,6 +47,10 @@ function PersonalTaskFormContent({ editingTask, onClose, onSave, submitting }) {
     }
     if (!dueDate) {
       setError('Due date is required.');
+      return;
+    }
+    if ((startDate && startDate < todayStr) || dueDate < todayStr) {
+      setError('Task dates cannot be in the past. Choose today or a future date.');
       return;
     }
     if (startDate && dueDate && startDate > dueDate) {
@@ -152,7 +161,15 @@ function PersonalTaskFormContent({ editingTask, onClose, onSave, submitting }) {
               <input
                 type="date"
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
+                min={todayStr}
+                onChange={(e) => {
+                  if (e.target.value && e.target.value < getLocalToday()) {
+                    setError('Start date cannot be in the past. Choose today or a future date.');
+                    return;
+                  }
+                  setStartDate(e.target.value);
+                  setError('');
+                }}
                 className="w-full h-[38px] rounded-[10px] border border-[#E4E1E0] px-3 text-[12px] text-[#292929] outline-none focus:border-[#292929]"
               />
             </div>
@@ -163,7 +180,15 @@ function PersonalTaskFormContent({ editingTask, onClose, onSave, submitting }) {
               <input
                 type="date"
                 value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
+                min={startDate && startDate > todayStr ? startDate : todayStr}
+                onChange={(e) => {
+                  if (e.target.value && e.target.value < getLocalToday()) {
+                    setError('Due date cannot be in the past. Choose today or a future date.');
+                    return;
+                  }
+                  setDueDate(e.target.value);
+                  setError('');
+                }}
                 className="w-full h-[38px] rounded-[10px] border border-[#E4E1E0] px-3 text-[12px] text-[#292929] outline-none focus:border-[#292929]"
               />
             </div>

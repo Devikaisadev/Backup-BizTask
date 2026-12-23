@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import DashboardPanel from '../components/dashboard/DashboardPanel';
 import KpiCard from '../components/dashboard/KpiCard';
 import ProgressBar from '../components/dashboard/ProgressBar';
@@ -21,6 +21,7 @@ import {
   CLIENT_PROJECTS_MOCK,
 } from '../data/clientManagementData';
 import { formatCurrencyAmount } from '../data/invoicesFinanceData';
+import { fetchGrowthAnalytics } from '../services/growthAnalyticsService';
 import {
   formatMeetingDateShort,
   formatTime12h,
@@ -63,8 +64,9 @@ export default function ClientDashboard({
   searchQuery = '',
   onClearSearch,
   onNavigate,
+  apiToken = '',
 }) {
-  const clientId = user?.clientId || 'cli-1';
+  const clientId = user?.clientId || '';
   const clientRecord = useMemo(
     () =>
       clients.find((c) => c.id === clientId) || {
@@ -79,6 +81,15 @@ export default function ClientDashboard({
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const [selectedProjectModal, setSelectedProjectModal] = useState(null);
+  const [liveGrowth, setLiveGrowth] = useState(null);
+  useEffect(() => {
+    if (!apiToken) return undefined;
+    let cancelled = false;
+    fetchGrowthAnalytics(apiToken).then((analytics) => {
+      if (!cancelled) setLiveGrowth(analytics);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [apiToken]);
 
   const clientTasks = useMemo(
     () => tasks.filter((t) => t.clientId === clientId),
@@ -86,7 +97,13 @@ export default function ClientDashboard({
   );
 
   const clientProjects = useMemo(() => {
-    const base = CLIENT_PROJECTS_MOCK.filter((p) => p.clientId === clientId);
+    const projectMap = new Map();
+    clientTasks.forEach((task) => {
+      if (task.projectId && task.projectName && !projectMap.has(task.projectId)) {
+        projectMap.set(task.projectId, { id: task.projectId, name: task.projectName, clientId, status: 'In Progress', progress: 0 });
+      }
+    });
+    const base = projectMap.size ? [...projectMap.values()] : CLIENT_PROJECTS_MOCK.filter((p) => p.clientId === clientId);
     return base.map((p) => {
       const pTasks = clientTasks.filter((t) => t.projectId === p.id);
       const completed = pTasks.filter((t) => t.status === 'Completed').length;
@@ -119,7 +136,7 @@ export default function ClientDashboard({
   }, [clientProjects, clientTasks, deliverablesAwaitingApproval]);
 
   const assignedTeam = useMemo(
-    () => teams.find((t) => t.id === clientRecord.assignedTeamId) || teams[0] || null,
+    () => teams.find((t) => t.id === clientRecord.assignedTeamId) || null,
     [teams, clientRecord.assignedTeamId],
   );
 
@@ -155,7 +172,9 @@ export default function ClientDashboard({
     };
   }, [clientInvoices]);
 
-  const growthSummary = CLIENT_GROWTH_MOCK[clientId]?.summary || null;
+  const growthSummary = liveGrowth
+    ? { metricLabel: 'Task Completion', deltaLabel: `${liveGrowth.summary?.taskCompletionRate || 0}%`, afterValue: `${liveGrowth.summary?.completedTasks || 0} / ${liveGrowth.summary?.totalTasks || 0} tasks`, isLive: true }
+    : CLIENT_GROWTH_MOCK[clientId]?.summary || null;
 
   const clientMeetings = useMemo(() => {
     const scoped = meetings.filter(

@@ -85,6 +85,7 @@ import {
 } from './services/authService';
 import { fetchEmployees } from './services/employeeService';
 import { fetchClientRecords, saveClientRecord } from './services/clientService';
+import { fetchClientWorkRequests } from './services/clientWorkRequestService';
 import { fetchLeads } from './services/leadService';
 import { fetchMeetings } from './services/meetingService';
 import { fetchContentItems } from './services/contentService';
@@ -188,6 +189,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
 
   const [activeItemId, setActiveItemId] = useState(initialPortal.initialItemId);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sharedClients, setSharedClients] = useState(INITIAL_CLIENTS);
   const [usersByRole, setUsersByRole] = useState({
     [PORTAL_ROLES.SUPER_ADMIN]: MOCK_SUPER_ADMIN_USER,
     [PORTAL_ROLES.ADMIN]: MOCK_ADMIN_USER,
@@ -200,6 +202,14 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     ...baseUser,
     ...(backendSession?.user || {}),
     ...(apiSettings?.profile || {}),
+    ...(activeRole === PORTAL_ROLES.CLIENT && backendSession?.token
+      ? (() => {
+          const ownClient = sharedClients.find((client) =>
+            client.email && backendSession.user?.email && client.email.toLowerCase() === backendSession.user.email.toLowerCase(),
+          );
+          return { clientId: ownClient?.id || '', companyName: ownClient?.companyName || '' };
+        })()
+      : {}),
   };
 
   const [organizationSettings, setOrganizationSettings] = useState(
@@ -336,7 +346,13 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     fetchTasks(token)
       .then((rows) => {
         if (cancelled) return;
-        setSharedTasks(rows);
+        setSharedTasks((current) => {
+          if (activeRole !== PORTAL_ROLES.CLIENT) return rows;
+          const persisted = new Map(rows.map((task) => [task.id, task]));
+          const merged = current.map((task) => persisted.get(task.id) || task);
+          const known = new Set(merged.map((task) => task.id));
+          return [...rows.filter((task) => !known.has(task.id)), ...merged];
+        });
       })
       .catch((err) => {
         if (cancelled) return;
@@ -349,7 +365,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     return () => {
       cancelled = true;
     };
-  }, [backendSession?.token]);
+  }, [backendSession?.token, activeRole]);
   const [sharedEmployees, setSharedEmployees] = useState(INITIAL_EMPLOYEES);
   const [employeesLoading, setEmployeesLoading] = useState(false);
   const [employeesLoadError, setEmployeesLoadError] = useState('');
@@ -389,21 +405,31 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   }, [backendSession?.token, activeRole]);
 
   const [sharedTeams, setSharedTeams] = useState(INITIAL_TEAMS);
-  const [sharedClients, setSharedClients] = useState(INITIAL_CLIENTS);
   const [sharedOnboardingRequests, setSharedOnboardingRequests] = useState(
     INITIAL_ONBOARDING_REQUESTS,
   );
   const [clientRecordsLoadError, setClientRecordsLoadError] = useState('');
   useEffect(() => {
     const token = backendSession?.token;
-    if (!token || ![PORTAL_ROLES.SUPER_ADMIN, PORTAL_ROLES.ADMIN].includes(activeRole)) return;
+    if (!token || ![PORTAL_ROLES.SUPER_ADMIN, PORTAL_ROLES.ADMIN, PORTAL_ROLES.CLIENT].includes(activeRole)) return;
     let cancelled = false;
     setClientRecordsLoadError('');
     fetchClientRecords(token).then(({ records }) => {
-      if (cancelled || !records.length) return;
+      if (cancelled || (!records.length && activeRole !== PORTAL_ROLES.CLIENT)) return;
       const clientRecords = records.filter((record) => record.type === 'client');
       const clientOverrides = new Map(clientRecords.filter((record) => !record.deleted).map((record) => [record.id, record.payload]));
       const deletedIds = new Set(clientRecords.filter((record) => record.deleted).map((record) => record.id));
+      if (activeRole === PORTAL_ROLES.CLIENT) {
+        const ownClient = [...clientOverrides.values()][0];
+        if (!ownClient) {
+          setSharedClients([]);
+          setUsersByRole((prev) => ({ ...prev, [PORTAL_ROLES.CLIENT]: { ...prev[PORTAL_ROLES.CLIENT], clientId: '', companyName: '' } }));
+          return;
+        }
+        setSharedClients([ownClient]);
+        setUsersByRole((prev) => ({ ...prev, [PORTAL_ROLES.CLIENT]: { ...prev[PORTAL_ROLES.CLIENT], clientId: ownClient.id, companyName: ownClient.companyName || '' } }));
+        return;
+      }
       setSharedClients((current) => {
         const updated = current.filter((client) => !deletedIds.has(client.id)).map((client) => clientOverrides.get(client.id) || client);
         const known = new Set(updated.map((client) => client.id));
@@ -447,7 +473,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     let cancelled = false;
     setMeetingsLoadError('');
     fetchMeetings(token).then((persistedMeetings) => {
-      if (cancelled || !persistedMeetings.length) return;
+      if (cancelled || (!persistedMeetings.length && activeRole !== PORTAL_ROLES.CLIENT)) return;
       setSharedMeetings((current) => {
         const persistedById = new Map(persistedMeetings.map((meeting) => [meeting.id, meeting]));
         const merged = current.map((meeting) => persistedById.get(meeting.id) || meeting);
@@ -458,7 +484,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
       if (!cancelled) setMeetingsLoadError(error.message || 'Failed to load meetings from Neon.');
     });
     return () => { cancelled = true; };
-  }, [backendSession?.token]);
+  }, [backendSession?.token, activeRole]);
   const [sharedContentItems, setSharedContentItems] = useState(INITIAL_CONTENT_ITEMS);
   const [contentLoadError, setContentLoadError] = useState('');
   useEffect(() => {
@@ -531,7 +557,13 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     if (!token || ![PORTAL_ROLES.SUPER_ADMIN, PORTAL_ROLES.ADMIN, PORTAL_ROLES.CLIENT].includes(activeRole)) return undefined;
     let cancelled = false;
     fetchInvoices(token).then((invoices) => {
-      if (!cancelled) setSharedInvoices(invoices);
+      if (!cancelled) setSharedInvoices((current) => {
+        if (activeRole !== PORTAL_ROLES.CLIENT) return invoices;
+        const persisted = new Map(invoices.map((invoice) => [invoice.id, invoice]));
+        const merged = current.map((invoice) => persisted.get(invoice.id) || invoice);
+        const known = new Set(merged.map((invoice) => invoice.id));
+        return [...invoices.filter((invoice) => !known.has(invoice.id)), ...merged];
+      });
     }).catch((error) => {
       console.error('Failed to load invoices from Neon:', error.message);
     });
@@ -542,6 +574,21 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
   const [sharedDailyReportReviews, setSharedDailyReportReviews] = useState({});
   const [sharedEmployeeDailyReports, setSharedEmployeeDailyReports] = useState({});
   const [sharedWorkRequests, setSharedWorkRequests] = useState(INITIAL_CLIENT_WORK_REQUESTS);
+  useEffect(() => {
+    const token = backendSession?.token;
+    if (!token || activeRole !== PORTAL_ROLES.CLIENT) return undefined;
+    let cancelled = false;
+    fetchClientWorkRequests(token).then((requests) => {
+      if (cancelled) return;
+      setSharedWorkRequests((current) => {
+        const byId = new Map(requests.map((request) => [request.id, request]));
+        const merged = current.map((request) => byId.get(request.id) || request);
+        const known = new Set(merged.map((request) => request.id));
+        return [...requests.filter((request) => !known.has(request.id)), ...merged];
+      });
+    }).catch((error) => console.error('Failed to load client work requests:', error.message));
+    return () => { cancelled = true; };
+  }, [backendSession?.token, activeRole]);
   const [sharedUserAccounts, setSharedUserAccounts] = useState(() =>
     buildInitialUserAccounts(INITIAL_EMPLOYEES, INITIAL_CLIENTS),
   );
@@ -1260,6 +1307,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             tasks={sharedTasks}
             invoices={sharedInvoices}
             meetings={sharedMeetings}
+            apiToken={backendSession?.token || ''}
             searchQuery={searchQuery}
             onClearSearch={() => setSearchQuery('')}
             onNavigate={navigateTo}
@@ -1268,6 +1316,8 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           <ClientWorkRequestsPage
             user={currentUser}
             workRequests={sharedWorkRequests}
+            tasks={sharedTasks}
+            apiToken={backendSession?.token || ''}
             onWorkRequestsChange={setSharedWorkRequests}
             onLogActivity={appendDemoActivity}
             onNotifyAdmins={(ev) =>
@@ -1292,6 +1342,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             user={currentUser}
             employees={sharedEmployees}
             tasks={sharedTasks}
+            apiToken={backendSession?.token || ''}
             onTasksChange={setSharedTasks}
             onLogActivity={appendDemoActivity}
             onNotifyTeam={(ev) =>
@@ -1330,7 +1381,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             onLogActivity={appendDemoActivity}
           />
         ) : !isProfileView && activeItem.id === 'growth' ? (
-          <ClientGrowthPage user={currentUser} clientMetrics={sharedClientMetrics} />
+          <ClientGrowthPage user={currentUser} clientMetrics={sharedClientMetrics} apiToken={backendSession?.token || ''} />
         ) : !isProfileView && activeItem.id === 'meetings' ? (
           <MeetingsPage
             role={activeRole}
@@ -1659,6 +1710,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
         ) : !isProfileView && activeItem.id === 'tasks' ? (
           <TeamTasksPage
             user={currentUser}
+            authToken={backendSession?.token || ''}
             teams={sharedTeams}
             employees={sharedEmployees}
             tasks={sharedTasks}
@@ -1704,6 +1756,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             attendanceRecords={sharedAttendanceRecords}
             leaveRequests={sharedLeaveRequests}
             currentUser={currentUser}
+            authToken={backendSession?.token || ''}
             onAttendanceRecordsChange={setSharedAttendanceRecords}
             onLeaveRequestsChange={setSharedLeaveRequests}
           />
@@ -1714,6 +1767,12 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             employees={sharedEmployees}
             tasks={sharedTasks}
             attendanceRecords={sharedAttendanceRecords}
+            onAttendanceRecordsChange={setSharedAttendanceRecords}
+            submittedReportsByKey={sharedEmployeeDailyReports}
+            onSaveSubmittedReport={(key, report) =>
+              setSharedEmployeeDailyReports((prev) => ({ ...prev, [key]: report }))
+            }
+            onNavigate={navigateTo}
             reportReviewsMap={sharedDailyReportReviews}
             onSaveReportReview={(reportId, note) =>
               setSharedDailyReportReviews((prev) => ({
@@ -1723,6 +1782,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
             }
             onLogActivity={appendDemoActivity}
             apiToken={backendSession?.token || ''}
+            authToken={backendSession?.token || ''}
           />
         ) : !isProfileView && activeItem.id === 'meetings' ? (
           <MeetingsPage
@@ -2133,6 +2193,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           attendanceRecords={sharedAttendanceRecords}
           leaveRequests={sharedLeaveRequests}
           currentUser={currentUser}
+          authToken={backendSession?.token || ''}
           onAttendanceRecordsChange={setSharedAttendanceRecords}
           onLeaveRequestsChange={setSharedLeaveRequests}
         />

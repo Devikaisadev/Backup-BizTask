@@ -18,7 +18,7 @@ import type {
 } from '@prisma/orm-postgres/contract-types';
 
 export type StorageHash =
-  StorageHashBase<'b5c0a29df5d50225ad9fd9b61a45939f8e91b5a0ef0736d71b0509d5cc81f25e'>;
+  StorageHashBase<'df0b2b425f3669acaa49342be928b049dae8b9389a0d205de21116cadcafcfe9'>;
 export type ExecutionHash =
   ExecutionHashBase<'b730001990202b40e9b20f56ff37fb87469eed67904e98503147d7c6d011340f'>;
 export type ProfileHash =
@@ -392,6 +392,33 @@ export type StorageColumnInputTypes = ColumnTypesFromStorage<
 >;
 
 export namespace Models {
+  export type public_AttendanceRecord = {
+    attendanceDate: FieldOutputTypes['public']['AttendanceRecord']['attendanceDate'];
+    checkInAt: FieldOutputTypes['public']['AttendanceRecord']['checkInAt'];
+    checkInTime: FieldOutputTypes['public']['AttendanceRecord']['checkInTime'];
+    checkOutAt: FieldOutputTypes['public']['AttendanceRecord']['checkOutAt'];
+    checkOutTime: FieldOutputTypes['public']['AttendanceRecord']['checkOutTime'];
+    createdAt: FieldOutputTypes['public']['AttendanceRecord']['createdAt'];
+    distanceMeters: FieldOutputTypes['public']['AttendanceRecord']['distanceMeters'];
+    employeeCode: FieldOutputTypes['public']['AttendanceRecord']['employeeCode'];
+    geofenceVerified: FieldOutputTypes['public']['AttendanceRecord']['geofenceVerified'];
+    gpsAccuracy: FieldOutputTypes['public']['AttendanceRecord']['gpsAccuracy'];
+    gpsLat: FieldOutputTypes['public']['AttendanceRecord']['gpsLat'];
+    gpsLng: FieldOutputTypes['public']['AttendanceRecord']['gpsLng'];
+    id: FieldOutputTypes['public']['AttendanceRecord']['id'];
+    networkIp: FieldOutputTypes['public']['AttendanceRecord']['networkIp'];
+    networkNote: FieldOutputTypes['public']['AttendanceRecord']['networkNote'];
+    networkVerified: FieldOutputTypes['public']['AttendanceRecord']['networkVerified'];
+    notes: FieldOutputTypes['public']['AttendanceRecord']['notes'];
+    reportSubmitted: FieldOutputTypes['public']['AttendanceRecord']['reportSubmitted'];
+    selfieExpiresAt: FieldOutputTypes['public']['AttendanceRecord']['selfieExpiresAt'];
+    selfieId: FieldOutputTypes['public']['AttendanceRecord']['selfieId'];
+    status: FieldOutputTypes['public']['AttendanceRecord']['status'];
+    updatedAt: FieldOutputTypes['public']['AttendanceRecord']['updatedAt'];
+    userId: FieldOutputTypes['public']['AttendanceRecord']['userId'];
+    workMode: FieldOutputTypes['public']['AttendanceRecord']['workMode'];
+    readonly [RelationKeys]?: never;
+  };
   export type public_Client = {
     companyName: FieldOutputTypes['public']['Client']['companyName'];
     contactName: FieldOutputTypes['public']['Client']['contactName'];
@@ -429,6 +456,25 @@ export namespace Models {
     teamName: FieldOutputTypes['public']['Employee']['teamName'];
     updatedAt: FieldOutputTypes['public']['Employee']['updatedAt'];
     userId: FieldOutputTypes['public']['Employee']['userId'];
+    readonly [RelationKeys]?: never;
+  };
+  export type public_LeaveWfhRequest = {
+    createdAt: FieldOutputTypes['public']['LeaveWfhRequest']['createdAt'];
+    department: FieldOutputTypes['public']['LeaveWfhRequest']['department'];
+    employeeCode: FieldOutputTypes['public']['LeaveWfhRequest']['employeeCode'];
+    employeeName: FieldOutputTypes['public']['LeaveWfhRequest']['employeeName'];
+    endDate: FieldOutputTypes['public']['LeaveWfhRequest']['endDate'];
+    id: FieldOutputTypes['public']['LeaveWfhRequest']['id'];
+    reason: FieldOutputTypes['public']['LeaveWfhRequest']['reason'];
+    requestCode: FieldOutputTypes['public']['LeaveWfhRequest']['requestCode'];
+    requestType: FieldOutputTypes['public']['LeaveWfhRequest']['requestType'];
+    reviewNote: FieldOutputTypes['public']['LeaveWfhRequest']['reviewNote'];
+    reviewedBy: FieldOutputTypes['public']['LeaveWfhRequest']['reviewedBy'];
+    startDate: FieldOutputTypes['public']['LeaveWfhRequest']['startDate'];
+    status: FieldOutputTypes['public']['LeaveWfhRequest']['status'];
+    teamName: FieldOutputTypes['public']['LeaveWfhRequest']['teamName'];
+    updatedAt: FieldOutputTypes['public']['LeaveWfhRequest']['updatedAt'];
+    userId: FieldOutputTypes['public']['LeaveWfhRequest']['userId'];
     readonly [RelationKeys]?: never;
   };
   export type public_Project = {
@@ -516,8 +562,10 @@ export namespace Models {
 
 export declare const models: {
   public: {
+    AttendanceRecord: Models.public_AttendanceRecord;
     Client: Models.public_Client;
     Employee: Models.public_Employee;
+    LeaveWfhRequest: Models.public_LeaveWfhRequest;
     Project: Models.public_Project;
     Task: Models.public_Task;
     Team: Models.public_Team;
@@ -543,6 +591,185 @@ type ContractBase = Omit<
         readonly kind: 'postgres-schema';
         readonly entries: {
           readonly table: {
+            readonly attendance_records: {
+              columns: {
+                readonly attendanceDate: {
+                  readonly dataType: 'pg/date';
+                  readonly codecId: 'pg/date-string@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly checkInAt: {
+                  readonly dataType: 'pg/timestamptz';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly nullable: true;
+                  readonly typeParams: { readonly precision: 3 };
+                  readonly many: false;
+                };
+                readonly checkInTime: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly checkOutAt: {
+                  readonly dataType: 'pg/timestamptz';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly nullable: true;
+                  readonly typeParams: { readonly precision: 3 };
+                  readonly many: false;
+                };
+                readonly checkOutTime: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly createdAt: {
+                  readonly dataType: 'pg/timestamptz';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly nullable: false;
+                  readonly default: { readonly kind: 'function'; readonly expression: 'now()' };
+                  readonly typeParams: { readonly precision: 3 };
+                  readonly many: false;
+                };
+                readonly distanceMeters: {
+                  readonly dataType: 'pg/float8';
+                  readonly codecId: 'pg/float8@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly employeeCode: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly geofenceVerified: {
+                  readonly dataType: 'pg/bool';
+                  readonly codecId: 'pg/bool@1';
+                  readonly nullable: false;
+                  readonly default: {
+                    readonly kind: 'literal';
+                    readonly value: DefaultLiteralValue<'pg/bool@1', false>;
+                  };
+                  readonly many: false;
+                };
+                readonly gpsAccuracy: {
+                  readonly dataType: 'pg/float8';
+                  readonly codecId: 'pg/float8@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly gpsLat: {
+                  readonly dataType: 'pg/float8';
+                  readonly codecId: 'pg/float8@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly gpsLng: {
+                  readonly dataType: 'pg/float8';
+                  readonly codecId: 'pg/float8@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly id: {
+                  readonly dataType: 'pg/uuid';
+                  readonly codecId: 'pg/uuid@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly networkIp: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly networkNote: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly networkVerified: {
+                  readonly dataType: 'pg/bool';
+                  readonly codecId: 'pg/bool@1';
+                  readonly nullable: false;
+                  readonly default: {
+                    readonly kind: 'literal';
+                    readonly value: DefaultLiteralValue<'pg/bool@1', false>;
+                  };
+                  readonly many: false;
+                };
+                readonly notes: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly reportSubmitted: {
+                  readonly dataType: 'pg/bool';
+                  readonly codecId: 'pg/bool@1';
+                  readonly nullable: false;
+                  readonly default: {
+                    readonly kind: 'literal';
+                    readonly value: DefaultLiteralValue<'pg/bool@1', false>;
+                  };
+                  readonly many: false;
+                };
+                readonly selfieExpiresAt: {
+                  readonly dataType: 'pg/timestamptz';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly nullable: true;
+                  readonly typeParams: { readonly precision: 3 };
+                  readonly many: false;
+                };
+                readonly selfieId: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly status: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: false;
+                  readonly default: {
+                    readonly kind: 'literal';
+                    readonly value: DefaultLiteralValue<'pg/text@1', 'Present'>;
+                  };
+                  readonly many: false;
+                };
+                readonly updatedAt: {
+                  readonly dataType: 'pg/timestamptz';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly nullable: false;
+                  readonly default: { readonly kind: 'function'; readonly expression: 'now()' };
+                  readonly typeParams: { readonly precision: 3 };
+                  readonly many: false;
+                };
+                readonly userId: {
+                  readonly dataType: 'pg/uuid';
+                  readonly codecId: 'pg/uuid@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly workMode: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: false;
+                  readonly default: {
+                    readonly kind: 'literal';
+                    readonly value: DefaultLiteralValue<'pg/text@1', 'Present'>;
+                  };
+                  readonly many: false;
+                };
+              };
+              primaryKey: { readonly columns: readonly ['id'] };
+              uniques: readonly [{ readonly columns: readonly ['employeeCode', 'attendanceDate'] }];
+              indexes: readonly [];
+              foreignKeys: readonly [];
+            };
             readonly clients: {
               columns: {
                 readonly companyName: {
@@ -762,6 +989,118 @@ type ContractBase = Omit<
                 { readonly columns: readonly ['employeeCode'] },
                 { readonly columns: readonly ['userId'] },
               ];
+              indexes: readonly [];
+              foreignKeys: readonly [];
+            };
+            readonly leave_wfh_requests: {
+              columns: {
+                readonly createdAt: {
+                  readonly dataType: 'pg/timestamptz';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly nullable: false;
+                  readonly default: { readonly kind: 'function'; readonly expression: 'now()' };
+                  readonly typeParams: { readonly precision: 3 };
+                  readonly many: false;
+                };
+                readonly department: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly employeeCode: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly employeeName: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly endDate: {
+                  readonly dataType: 'pg/date';
+                  readonly codecId: 'pg/date-string@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly id: {
+                  readonly dataType: 'pg/uuid';
+                  readonly codecId: 'pg/uuid@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly reason: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly requestCode: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly requestType: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly reviewNote: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly reviewedBy: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly startDate: {
+                  readonly dataType: 'pg/date';
+                  readonly codecId: 'pg/date-string@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly status: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: false;
+                  readonly default: {
+                    readonly kind: 'literal';
+                    readonly value: DefaultLiteralValue<'pg/text@1', 'Pending'>;
+                  };
+                  readonly many: false;
+                };
+                readonly teamName: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly updatedAt: {
+                  readonly dataType: 'pg/timestamptz';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly nullable: false;
+                  readonly default: { readonly kind: 'function'; readonly expression: 'now()' };
+                  readonly typeParams: { readonly precision: 3 };
+                  readonly many: false;
+                };
+                readonly userId: {
+                  readonly dataType: 'pg/uuid';
+                  readonly codecId: 'pg/uuid@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+              };
+              primaryKey: { readonly columns: readonly ['id'] };
+              uniques: readonly [{ readonly columns: readonly ['requestCode'] }];
               indexes: readonly [];
               foreignKeys: readonly [];
             };
@@ -1359,8 +1698,16 @@ type ContractBase = Omit<
   readonly target: 'postgres';
   readonly targetFamily: 'sql';
   readonly roots: {
+    readonly attendance_records: {
+      readonly namespace: 'public' & NamespaceId;
+      readonly model: 'AttendanceRecord';
+    };
     readonly clients: { readonly namespace: 'public' & NamespaceId; readonly model: 'Client' };
     readonly employees: { readonly namespace: 'public' & NamespaceId; readonly model: 'Employee' };
+    readonly leave_wfh_requests: {
+      readonly namespace: 'public' & NamespaceId;
+      readonly model: 'LeaveWfhRequest';
+    };
     readonly projects: { readonly namespace: 'public' & NamespaceId; readonly model: 'Project' };
     readonly tasks: { readonly namespace: 'public' & NamespaceId; readonly model: 'Task' };
     readonly teams: { readonly namespace: 'public' & NamespaceId; readonly model: 'Team' };
@@ -1370,6 +1717,157 @@ type ContractBase = Omit<
     readonly namespaces: {
       readonly public: {
         readonly models: {
+          readonly AttendanceRecord: {
+            readonly fields: {
+              readonly attendanceDate: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/date-string@1' };
+              };
+              readonly checkInAt: {
+                readonly nullable: true;
+                readonly type: {
+                  readonly kind: 'scalar';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly typeParams: { readonly precision: 3 };
+                };
+              };
+              readonly checkInTime: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly checkOutAt: {
+                readonly nullable: true;
+                readonly type: {
+                  readonly kind: 'scalar';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly typeParams: { readonly precision: 3 };
+                };
+              };
+              readonly checkOutTime: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly createdAt: {
+                readonly nullable: false;
+                readonly type: {
+                  readonly kind: 'scalar';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly typeParams: { readonly precision: 3 };
+                };
+              };
+              readonly distanceMeters: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/float8@1' };
+              };
+              readonly employeeCode: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly geofenceVerified: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/bool@1' };
+              };
+              readonly gpsAccuracy: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/float8@1' };
+              };
+              readonly gpsLat: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/float8@1' };
+              };
+              readonly gpsLng: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/float8@1' };
+              };
+              readonly id: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/uuid@1' };
+              };
+              readonly networkIp: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly networkNote: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly networkVerified: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/bool@1' };
+              };
+              readonly notes: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly reportSubmitted: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/bool@1' };
+              };
+              readonly selfieExpiresAt: {
+                readonly nullable: true;
+                readonly type: {
+                  readonly kind: 'scalar';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly typeParams: { readonly precision: 3 };
+                };
+              };
+              readonly selfieId: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly status: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly updatedAt: {
+                readonly nullable: false;
+                readonly type: {
+                  readonly kind: 'scalar';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly typeParams: { readonly precision: 3 };
+                };
+              };
+              readonly userId: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/uuid@1' };
+              };
+              readonly workMode: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+            };
+            readonly relations: Record<string, never>;
+            readonly storage: {
+              readonly table: 'attendance_records';
+              readonly namespaceId: 'public';
+              readonly fields: {
+                readonly attendanceDate: { readonly column: 'attendanceDate' };
+                readonly checkInAt: { readonly column: 'checkInAt' };
+                readonly checkInTime: { readonly column: 'checkInTime' };
+                readonly checkOutAt: { readonly column: 'checkOutAt' };
+                readonly checkOutTime: { readonly column: 'checkOutTime' };
+                readonly createdAt: { readonly column: 'createdAt' };
+                readonly distanceMeters: { readonly column: 'distanceMeters' };
+                readonly employeeCode: { readonly column: 'employeeCode' };
+                readonly geofenceVerified: { readonly column: 'geofenceVerified' };
+                readonly gpsAccuracy: { readonly column: 'gpsAccuracy' };
+                readonly gpsLat: { readonly column: 'gpsLat' };
+                readonly gpsLng: { readonly column: 'gpsLng' };
+                readonly id: { readonly column: 'id' };
+                readonly networkIp: { readonly column: 'networkIp' };
+                readonly networkNote: { readonly column: 'networkNote' };
+                readonly networkVerified: { readonly column: 'networkVerified' };
+                readonly notes: { readonly column: 'notes' };
+                readonly reportSubmitted: { readonly column: 'reportSubmitted' };
+                readonly selfieExpiresAt: { readonly column: 'selfieExpiresAt' };
+                readonly selfieId: { readonly column: 'selfieId' };
+                readonly status: { readonly column: 'status' };
+                readonly updatedAt: { readonly column: 'updatedAt' };
+                readonly userId: { readonly column: 'userId' };
+                readonly workMode: { readonly column: 'workMode' };
+              };
+            };
+          };
           readonly Client: {
             readonly fields: {
               readonly companyName: {
@@ -1577,6 +2075,105 @@ type ContractBase = Omit<
                 readonly status: { readonly column: 'status' };
                 readonly taskMetrics: { readonly column: 'taskMetrics' };
                 readonly teamId: { readonly column: 'teamId' };
+                readonly teamName: { readonly column: 'teamName' };
+                readonly updatedAt: { readonly column: 'updatedAt' };
+                readonly userId: { readonly column: 'userId' };
+              };
+            };
+          };
+          readonly LeaveWfhRequest: {
+            readonly fields: {
+              readonly createdAt: {
+                readonly nullable: false;
+                readonly type: {
+                  readonly kind: 'scalar';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly typeParams: { readonly precision: 3 };
+                };
+              };
+              readonly department: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly employeeCode: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly employeeName: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly endDate: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/date-string@1' };
+              };
+              readonly id: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/uuid@1' };
+              };
+              readonly reason: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly requestCode: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly requestType: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly reviewNote: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly reviewedBy: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly startDate: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/date-string@1' };
+              };
+              readonly status: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly teamName: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
+              readonly updatedAt: {
+                readonly nullable: false;
+                readonly type: {
+                  readonly kind: 'scalar';
+                  readonly codecId: 'pg/timestamptz-date@1';
+                  readonly typeParams: { readonly precision: 3 };
+                };
+              };
+              readonly userId: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/uuid@1' };
+              };
+            };
+            readonly relations: Record<string, never>;
+            readonly storage: {
+              readonly table: 'leave_wfh_requests';
+              readonly namespaceId: 'public';
+              readonly fields: {
+                readonly createdAt: { readonly column: 'createdAt' };
+                readonly department: { readonly column: 'department' };
+                readonly employeeCode: { readonly column: 'employeeCode' };
+                readonly employeeName: { readonly column: 'employeeName' };
+                readonly endDate: { readonly column: 'endDate' };
+                readonly id: { readonly column: 'id' };
+                readonly reason: { readonly column: 'reason' };
+                readonly requestCode: { readonly column: 'requestCode' };
+                readonly requestType: { readonly column: 'requestType' };
+                readonly reviewNote: { readonly column: 'reviewNote' };
+                readonly reviewedBy: { readonly column: 'reviewedBy' };
+                readonly startDate: { readonly column: 'startDate' };
+                readonly status: { readonly column: 'status' };
                 readonly teamName: { readonly column: 'teamName' };
                 readonly updatedAt: { readonly column: 'updatedAt' };
                 readonly userId: { readonly column: 'userId' };

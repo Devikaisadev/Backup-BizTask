@@ -11,6 +11,7 @@ import {
 } from '../components/icons/NavIcons';
 import DailyReportDetailsDrawer from '../components/reviews/DailyReportDetailsDrawer';
 import DailyReportsView from '../components/reviews/DailyReportsView';
+import EmployeeDailyReportPage from './EmployeeDailyReportPage';
 import { ATTENDANCE_REFERENCE_TODAY } from '../data/attendanceData';
 import { fetchDailyReportReviews, saveDailyReportReview } from '../services/reviewReportService';
 import {
@@ -45,9 +46,14 @@ export default function TeamDailyReportsPage({
   tasks = [],
   attendanceRecords = {},
   reportReviewsMap = {},
+  submittedReportsByKey = {},
+  onSaveSubmittedReport,
+  onAttendanceRecordsChange,
+  onNavigate,
   onSaveReportReview,
   onLogActivity,
   apiToken = '',
+  authToken = '',
 }) {
   const leadEmployeeId = user?.linkedEmployeeId || 'EMP-1011';
   const userTeamId = user?.teamId;
@@ -60,6 +66,7 @@ export default function TeamDailyReportsPage({
   const [statusFilter, setStatusFilter] = useState('all');
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [selectedReportId, setSelectedReportId] = useState(null);
+  const [showOwnReportForm, setShowOwnReportForm] = useState(false);
   const [notice, setNotice] = useState(null);
   const [loadedReviewMap, setLoadedReviewMap] = useState({});
   const effectiveReviewMap = { ...reportReviewsMap, ...loadedReviewMap };
@@ -194,6 +201,32 @@ export default function TeamDailyReportsPage({
     );
   };
 
+  if (showOwnReportForm) {
+    return (
+      <div className="flex flex-col gap-[16px] min-w-0">
+        <button
+          type="button"
+          onClick={() => setShowOwnReportForm(false)}
+          className="inline-flex h-[38px] self-start items-center gap-2 rounded-[24px] border border-[#E4E1E0] bg-white px-4 text-[12px] font-medium text-[#292929] hover:border-[#292929] cursor-pointer"
+        >
+          Back to Team Reports
+        </button>
+        <EmployeeDailyReportPage
+          user={user}
+          authToken={authToken || apiToken}
+          employees={employees}
+          tasks={tasks}
+          attendanceRecords={attendanceRecords}
+          onAttendanceRecordsChange={onAttendanceRecordsChange}
+          submittedReportsByKey={submittedReportsByKey}
+          onSaveSubmittedReport={onSaveSubmittedReport}
+          onNavigate={onNavigate}
+          onLogActivity={onLogActivity}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-[16px] min-w-0">
       {/* Header */}
@@ -218,9 +251,14 @@ export default function TeamDailyReportsPage({
           </p>
         </div>
 
-        <span className="self-start sm:self-auto shrink-0 whitespace-nowrap rounded-full border border-[#E4E1E0] bg-white px-3 py-1 text-[11px] font-medium text-[#52524E]">
-          Checkout Rule: Daily report required
-        </span>
+        <button
+          type="button"
+          onClick={() => setShowOwnReportForm(true)}
+          className="inline-flex h-[38px] shrink-0 items-center gap-2 rounded-[24px] bg-[#292929] px-4 text-[12px] font-medium text-white hover:bg-[#3A3A3A] transition-colors cursor-pointer self-start sm:self-auto"
+        >
+          <IconReviews className="w-[15px] h-[15px] text-[#F5D66F]" />
+          <span>Submit Report</span>
+        </button>
       </section>
 
       {notice && (

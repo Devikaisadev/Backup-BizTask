@@ -4,6 +4,13 @@ import pool from '../config/postgres.js';
 import { notifyEmployeeCode } from '../services/notificationService.js';
 let initialized;
 const initializeContentTable = () => (initialized ||= pool.query(`
+  CREATE TABLE IF NOT EXISTS client_management_records (
+    id TEXT PRIMARY KEY,
+    record_type TEXT NOT NULL CHECK (record_type IN ('client', 'onboarding')),
+    payload JSONB NOT NULL,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
   CREATE TABLE IF NOT EXISTS content_calendar_items (
     id TEXT PRIMARY KEY,
     title TEXT,
@@ -54,6 +61,7 @@ const mapRow = (row) => ({ ...row.content_data, id: row.id, title: row.title,
   internalNotes: row.internal_notes, activityHistory: row.activity_history || [],
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
+const mapClientRow = (row) => ({ ...mapRow(row), internalNotes: '', assignedEmployeeId: '', assignedEmployeeName: '' });
 const isValidContent = (item) => Boolean(item && typeof item === 'object' &&
   String(item.id || '').trim() && String(item.title || '').trim() &&
   String(item.clientId || '').trim() && String(item.platform || '').trim() &&
@@ -77,12 +85,36 @@ const requireWriter = (req, res) => {
   return false;
 };
 
-export const listContent = async (_req, res) => {
+const teamLeadContentScope = (userParam = '$1') => `(
+  item.team_id IN (SELECT lead.team_id FROM employees lead WHERE lead.user_id=${userParam} AND lead.team_id IS NOT NULL)
+  OR item.assigned_employee_code IN (SELECT member.employee_code FROM employees lead JOIN employees member ON member.team_id=lead.team_id WHERE lead.user_id=${userParam})
+  OR item.linked_task_id IN (SELECT task."taskId" FROM tasks task WHERE task."teamLeadId"=${userParam} UNION SELECT task.id::text FROM tasks task WHERE task."teamLeadId"=${userParam})
+)`;
+const clientContentScope = (userParam = '$1') => `item.client_id IN (
+  SELECT record.id FROM client_management_records record JOIN users scoped_user ON LOWER(record.payload->>'email')=LOWER(scoped_user.email)
+  WHERE record.record_type='client' AND record.deleted=FALSE AND scoped_user.id=${userParam}
+)`;
+
+const canManageContent = async (user, item) => {
+  if (user?.role !== 'team_lead') return true;
+  const result = await pool.query(`SELECT EXISTS (
+    SELECT 1 FROM employees lead WHERE lead.user_id=$1 AND (
+      lead.team_id=$2 OR EXISTS (SELECT 1 FROM employees member WHERE member.team_id=lead.team_id AND member.employee_code=$3)
+    )
+  ) OR EXISTS (SELECT 1 FROM tasks task WHERE task."teamLeadId"=$1 AND (task."taskId"=$4 OR task.id::text=$4)) AS allowed`,
+  [user.id, String(item?.teamId || ''), String(item?.assignedEmployeeId || ''), String(item?.linkedTaskId || '')]);
+  return result.rows[0]?.allowed === true;
+};
+
+export const listContent = async (req, res) => {
   try {
     await initializeContentTable();
-    const result = await pool.query('SELECT * FROM content_calendar_items WHERE is_deleted=FALSE ORDER BY publish_date,publish_time,id');
-    const deleted = await pool.query('SELECT id FROM content_calendar_items WHERE is_deleted=TRUE');
-    return res.json({ success: true, items: result.rows.map(mapRow), deletedIds: deleted.rows.map((row) => row.id) });
+    const scoped = req.user?.role === 'team_lead';
+    const isClient = req.user?.role === 'client';
+    const scope = scoped ? teamLeadContentScope() : isClient ? clientContentScope() : '';
+    const result = await pool.query(`SELECT item.* FROM content_calendar_items item WHERE item.is_deleted=FALSE${scope ? ` AND ${scope}` : ''} ORDER BY item.publish_date,item.publish_time,item.id`, scoped || isClient ? [req.user.id] : []);
+    const deleted = scoped || isClient ? { rows: [] } : await pool.query('SELECT id FROM content_calendar_items WHERE is_deleted=TRUE');
+    return res.json({ success: true, items: result.rows.map((row) => isClient ? mapClientRow(row) : mapRow(row)), deletedIds: deleted.rows.map((row) => row.id) });
   } catch (error) {
     console.error('List content error:', error);
     return res.status(500).json({ success: false, message: 'Failed to load content from Neon.' });
@@ -92,9 +124,12 @@ export const listContent = async (_req, res) => {
 export const getContentById = async (req, res) => {
   try {
     await initializeContentTable();
-    const result = await pool.query('SELECT * FROM content_calendar_items WHERE id=$1 AND is_deleted=FALSE', [req.params.id]);
+    const scoped = req.user?.role === 'team_lead';
+    const isClient = req.user?.role === 'client';
+    const scope = scoped ? teamLeadContentScope('$2') : isClient ? clientContentScope('$2') : '';
+    const result = await pool.query(`SELECT item.* FROM content_calendar_items item WHERE item.id=$1 AND item.is_deleted=FALSE${scope ? ` AND ${scope}` : ''}`, scoped || isClient ? [req.params.id, req.user.id] : [req.params.id]);
     if (!result.rowCount) return res.status(404).json({ success: false, message: 'Content record not found.' });
-    return res.json({ success: true, item: mapRow(result.rows[0]) });
+    return res.json({ success: true, item: isClient ? mapClientRow(result.rows[0]) : mapRow(result.rows[0]) });
   } catch (error) {
     console.error('Get content error:', error);
     return res.status(500).json({ success: false, message: 'Failed to load content record.' });
@@ -107,6 +142,7 @@ export const createContent = async (req, res) => {
   if (!isValidContent(item)) return res.status(400).json({ success: false, message: 'Content title, client, platform, type, valid publishing date/time, caption, and status are required.' });
   try {
     await initializeContentTable();
+    if (!await canManageContent(req.user, item)) return res.status(403).json({ success: false, message: 'Content must be assigned to your team.' });
     const result = await pool.query(CREATE_SQL, [...saveValues(item), req.user?.id || null]);
     recordActivity(req, {
       module: 'Content Calendar', action: 'content_created', entityId: item.id,
@@ -128,7 +164,10 @@ export const updateContent = async (req, res) => {
   if (!isValidContent(item)) return res.status(400).json({ success: false, message: 'Content record details are invalid.' });
   try {
     await initializeContentTable();
-    const previous = await pool.query('SELECT * FROM content_calendar_items WHERE id=$1 AND is_deleted=FALSE', [req.params.id]);
+    const scoped = req.user?.role === 'team_lead';
+    const previous = await pool.query(`SELECT item.* FROM content_calendar_items item WHERE item.id=$1 AND item.is_deleted=FALSE${scoped ? ` AND ${teamLeadContentScope('$2')}` : ''}`, scoped ? [req.params.id, req.user.id] : [req.params.id]);
+    if (scoped && !previous.rowCount) return res.status(404).json({ success: false, message: 'Content record not found.' });
+    if (!await canManageContent(req.user, item)) return res.status(403).json({ success: false, message: 'Content must remain assigned to your team.' });
     const result = await pool.query(INSERT_SQL, [...saveValues(item), req.user?.id || null]);
     recordActivity(req, {
       module: 'Content Calendar', action: previous.rowCount ? 'content_updated' : 'content_created', entityId: item.id,
@@ -148,7 +187,9 @@ export const deleteContent = async (req, res) => {
   if (!requireWriter(req, res)) return;
   try {
     await initializeContentTable();
-    const previous = await pool.query('SELECT title, status FROM content_calendar_items WHERE id=$1 AND is_deleted=FALSE', [req.params.id]);
+    const scoped = req.user?.role === 'team_lead';
+    const previous = await pool.query(`SELECT item.title, item.status FROM content_calendar_items item WHERE item.id=$1 AND item.is_deleted=FALSE${scoped ? ` AND ${teamLeadContentScope('$2')}` : ''}`, scoped ? [req.params.id, req.user.id] : [req.params.id]);
+    if (scoped && !previous.rowCount) return res.status(404).json({ success: false, message: 'Content record not found.' });
     await pool.query(`INSERT INTO content_calendar_items (id,is_deleted,content_data) VALUES ($1,TRUE,'{}'::jsonb)
       ON CONFLICT (id) DO UPDATE SET is_deleted=TRUE,updated_at=NOW()`, [req.params.id]);
     recordActivity(req, {
@@ -168,7 +209,8 @@ export const updateContentStatus = async (req, res) => {
   if (!ALLOWED_STATUSES.has(status)) return res.status(400).json({ success: false, message: 'Invalid content status.' });
   try {
     await initializeContentTable();
-    const current = await pool.query('SELECT * FROM content_calendar_items WHERE id=$1 AND is_deleted=FALSE', [req.params.id]);
+    const scoped = req.user?.role === 'team_lead';
+    const current = await pool.query(`SELECT item.* FROM content_calendar_items item WHERE item.id=$1 AND item.is_deleted=FALSE${scoped ? ` AND ${teamLeadContentScope('$2')}` : ''}`, scoped ? [req.params.id, req.user.id] : [req.params.id]);
     if (!current.rowCount) return res.status(404).json({ success: false, message: 'Content record not found.' });
     const item = { ...mapRow(current.rows[0]), ...current.rows[0].content_data, status };
     const result = await pool.query(INSERT_SQL, [...saveValues(item), req.user?.id || null]);

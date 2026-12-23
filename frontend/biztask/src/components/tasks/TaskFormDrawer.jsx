@@ -2,14 +2,19 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   CLIENTS,
   DEPARTMENTS,
-  MOCK_REFERENCE_TODAY,
   PROJECTS,
   TASK_PRIORITIES,
   TEAM_LEADS,
 } from '../../data/taskManagementData';
 import { IconClose, IconPaperclip, IconTrash } from '../icons/NavIcons';
 
+const getLocalToday = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
+
 function buildInitialForm(editingTask, resolvedLeads) {
+  const today = getLocalToday();
   if (editingTask) {
     const exactMatch = resolvedLeads.find((tl) => tl.id === editingTask.teamLeadId);
     const nameMatch =
@@ -30,8 +35,8 @@ function buildInitialForm(editingTask, resolvedLeads) {
       teamLeadId:
         exactMatch?.id || nameMatch?.id || deptFallback?.id || editingTask.teamLeadId || '',
       priority: editingTask.priority || 'Medium',
-      startDate: editingTask.startDate || MOCK_REFERENCE_TODAY,
-      dueDate: editingTask.dueDate || MOCK_REFERENCE_TODAY,
+      startDate: editingTask.startDate || today,
+      dueDate: editingTask.dueDate || today,
       clientApprovalRequired: Boolean(editingTask.clientApprovalRequired),
       attachments: editingTask.attachments ? [...editingTask.attachments] : [],
     };
@@ -47,8 +52,8 @@ function buildInitialForm(editingTask, resolvedLeads) {
     department: defaultDept,
     teamLeadId: defaultLead?.id || '',
     priority: 'Medium',
-    startDate: MOCK_REFERENCE_TODAY,
-    dueDate: '2026-12-25',
+    startDate: today,
+    dueDate: today,
     clientApprovalRequired: false,
     attachments: [],
   };
@@ -69,6 +74,8 @@ export default function TaskFormDrawer({
   editingTask,
   clients = null,
   teamLeads = null,
+  teamMembers = null,
+  teamId = null,
   onClose,
   onSave,
 }) {
@@ -86,6 +93,8 @@ export default function TaskFormDrawer({
       editingTask={editingTask}
       resolvedClients={resolvedClients}
       resolvedLeads={resolvedLeads}
+      teamMembers={teamMembers}
+      teamId={teamId}
       onClose={onClose}
       onSave={onSave}
     />
@@ -96,6 +105,8 @@ function TaskFormDrawerContent({
   editingTask,
   resolvedClients,
   resolvedLeads,
+  teamMembers,
+  teamId,
   onClose,
   onSave,
 }) {
@@ -168,12 +179,17 @@ function TaskFormDrawerContent({
 
   const validate = () => {
     const nextErrors = {};
+    const today = getLocalToday();
     if (!form.title.trim()) nextErrors.title = 'Task title is required.';
     if (!form.description.trim()) nextErrors.description = 'Task description is required.';
     if (!form.department) nextErrors.department = 'Please select a department.';
-    if (!form.teamLeadId) nextErrors.teamLeadId = 'Please assign a Team Lead.';
+    if (teamMembers) {
+      if (!form.assignedEmployee) nextErrors.assignedEmployee = 'Please assign this task to a team employee.';
+    } else if (!form.teamLeadId) nextErrors.teamLeadId = 'Please assign a Team Lead.';
     if (!form.startDate) nextErrors.startDate = 'Start date is required.';
     if (!form.dueDate) nextErrors.dueDate = 'Due date is required.';
+    if (form.startDate && form.startDate < today) nextErrors.startDate = 'Start date cannot be in the past. Choose today or a future date.';
+    if (form.dueDate && form.dueDate < today) nextErrors.dueDate = 'Due date cannot be in the past. Choose today or a future date.';
     if (form.startDate && form.dueDate && form.dueDate < form.startDate) {
       nextErrors.dueDate = 'Due date cannot be earlier than the start date.';
     }
@@ -188,6 +204,7 @@ function TaskFormDrawerContent({
     const selectedClient = resolvedClients.find((c) => c.id === form.clientId) || null;
     const selectedProject = PROJECTS.find((p) => p.id === form.projectId) || null;
     const selectedLead = resolvedLeads.find((tl) => tl.id === form.teamLeadId) || null;
+    const selectedMember = teamMembers?.find((member) => member.fullName === form.assignedEmployee) || null;
 
     onSave({
       ...form,
@@ -198,6 +215,7 @@ function TaskFormDrawerContent({
       projectId: selectedProject?.id || null,
       projectName: selectedProject?.name || null,
       teamLeadName: selectedLead?.name || '',
+      ...(teamMembers ? { assignedEmployee: selectedMember?.fullName || '', teamId } : {}),
     });
   };
 
@@ -322,7 +340,7 @@ function TaskFormDrawerContent({
               </div>
             </div>
 
-            {/* Department & Team Lead */}
+            {/* Department & Team Lead or scoped employee assignment */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <label htmlFor="task-dept" className="block text-[12px] font-medium text-[#292929]">
@@ -345,7 +363,24 @@ function TaskFormDrawerContent({
                 )}
               </div>
 
-              <div>
+              {teamMembers ? <div>
+                <label htmlFor="task-assignee" className="block text-[12px] font-medium text-[#292929]">
+                  Assign to Employee <span className="text-[#8E2A2A]">*</span>
+                </label>
+                <select
+                  id="task-assignee"
+                  value={form.assignedEmployee || ''}
+                  onChange={(e) => {
+                    setForm((p) => ({ ...p, assignedEmployee: e.target.value }));
+                    if (errors.assignedEmployee) setErrors((p) => ({ ...p, assignedEmployee: undefined }));
+                  }}
+                  className="mt-1.5 h-[38px] w-full rounded-[14px] border border-[#E4E1E0] bg-[#F8F8F6] px-3 text-[13px] text-[#292929] focus:border-[#292929] focus:bg-white focus:outline-none cursor-pointer"
+                >
+                  <option value="">Select team employee</option>
+                  {teamMembers.map((member) => <option key={member.id} value={member.fullName}>{member.fullName}</option>)}
+                </select>
+                {errors.assignedEmployee && <p className="mt-1 text-[11px] font-medium text-[#8E2A2A]">{errors.assignedEmployee}</p>}
+              </div> : <div>
                 <label htmlFor="task-lead" className="block text-[12px] font-medium text-[#292929]">
                   Assigned Team Lead <span className="text-[#8E2A2A]">*</span>
                 </label>
@@ -369,6 +404,7 @@ function TaskFormDrawerContent({
                   <p className="mt-1 text-[11px] font-medium text-[#8E2A2A]">{errors.teamLeadId}</p>
                 )}
               </div>
+              }
             </div>
 
             {/* Priority & Dates */}
@@ -399,7 +435,12 @@ function TaskFormDrawerContent({
                   id="task-start"
                   type="date"
                   value={form.startDate}
+                  min={getLocalToday()}
                   onChange={(e) => {
+                    if (e.target.value && e.target.value < getLocalToday()) {
+                      setErrors((p) => ({ ...p, startDate: 'Start date cannot be in the past. Choose today or a future date.' }));
+                      return;
+                    }
                     setForm((p) => ({ ...p, startDate: e.target.value }));
                     if (errors.startDate || errors.dueDate) {
                       setErrors((p) => ({ ...p, startDate: undefined, dueDate: undefined }));
@@ -420,7 +461,12 @@ function TaskFormDrawerContent({
                   id="task-due"
                   type="date"
                   value={form.dueDate}
+                  min={form.startDate > getLocalToday() ? form.startDate : getLocalToday()}
                   onChange={(e) => {
+                    if (e.target.value && e.target.value < getLocalToday()) {
+                      setErrors((p) => ({ ...p, dueDate: 'Due date cannot be in the past. Choose today or a future date.' }));
+                      return;
+                    }
                     setForm((p) => ({ ...p, dueDate: e.target.value }));
                     if (errors.dueDate) setErrors((p) => ({ ...p, dueDate: undefined }));
                   }}
