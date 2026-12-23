@@ -204,11 +204,11 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     ...(apiSettings?.profile || {}),
     ...(activeRole === PORTAL_ROLES.CLIENT && backendSession?.token
       ? (() => {
-          const ownClient = sharedClients.find((client) =>
-            client.email && backendSession.user?.email && client.email.toLowerCase() === backendSession.user.email.toLowerCase(),
-          );
-          return { clientId: ownClient?.id || '', companyName: ownClient?.companyName || '' };
-        })()
+        const ownClient = sharedClients.find((client) =>
+          client.email && backendSession.user?.email && client.email.toLowerCase() === backendSession.user.email.toLowerCase(),
+        );
+        return { clientId: ownClient?.id || '', companyName: ownClient?.companyName || '' };
+      })()
       : {}),
   };
 
@@ -545,7 +545,7 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
           setSharedLeaveRequests(res.leaveRequests);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     return () => {
       cancelled = true;
@@ -1017,9 +1017,9 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
-  const handleBackendLogin = async ({ email, password }) => {
+  const handleBackendLogin = async ({ email, password, role }) => {
     setSessionRestoreError('');
-    const session = await loginUser({ email, password });
+    const session = await loginUser({ email, password, role });
     const verifiedRole = session.user.role;
     const normalizedSession = {
       token: session.token,
@@ -2127,21 +2127,21 @@ export default function App({ authenticatedSession = null, onSessionLogout = nul
                 return Number.isFinite(parsed) ? Math.max(max, parsed) : max;
               }, 303) + 1;
             const request = {
-                id: `ONB-${nextNum}`,
-                leadId: lead.id,
-                companyName: lead.companyName,
-                contactPerson: lead.contactPerson,
-                email: lead.email,
-                phone: lead.phone,
-                industry: lead.industry || 'Retail & E-Commerce',
-                requestedServices: lead.services,
-                website: lead.website || '',
-                submittedDate: '2026-12-18',
-                approvalStatus: 'Pending',
-                source: `Sales Pipeline · Converted Lead ${lead.id}`,
-                notes: lead.notes || 'Converted from Sales Pipeline; pending Admin approval.',
-                rejectionReason: '',
-              };
+              id: `ONB-${nextNum}`,
+              leadId: lead.id,
+              companyName: lead.companyName,
+              contactPerson: lead.contactPerson,
+              email: lead.email,
+              phone: lead.phone,
+              industry: lead.industry || 'Retail & E-Commerce',
+              requestedServices: lead.services,
+              website: lead.website || '',
+              submittedDate: '2026-12-18',
+              approvalStatus: 'Pending',
+              source: `Sales Pipeline · Converted Lead ${lead.id}`,
+              notes: lead.notes || 'Converted from Sales Pipeline; pending Admin approval.',
+              rejectionReason: '',
+            };
             if (backendSession?.token) await saveClientRecord(backendSession.token, 'onboarding', request);
             setSharedOnboardingRequests((prev) => [request, ...prev]);
             appendDemoActivity({
